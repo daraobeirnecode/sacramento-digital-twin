@@ -9,7 +9,8 @@
     "build": "node pipeline/trees.mjs --if-missing && tsc --noEmit && vite build",
     "preview": "vite preview",
     "check": "node scripts/check.mjs",
-    "render": "node scripts/render.mjs"
+    "render": "node scripts/render.mjs",
+    "record": "node scripts/record-nav.mjs"
   },
   "dependencies": {
     "@fontsource/barlow": "^6.0.1",

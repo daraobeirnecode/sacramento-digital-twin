@@ -60,7 +60,7 @@ export class Transit {
     this.group.add(this.bodies);
   }
 
-  /** Position at a service time (seconds since midnight), or null when not running in the area. */
+  /** Position at a service time (seconds since midnight), or null when not running inside the city limits. */
   private at(i: number, time: number, out: THREE.Vector3): THREE.Vector3 | null {
     const { start, step, samples, scale } = this.meta;
     const f = (time - start) / step;
@@ -97,17 +97,17 @@ export class Transit {
       for (let k = n; k < TRAIL; k++) p[k].copy(on ? p[n - 1] : p[k].set(0, -500, 0));
 
       const dist = p[0].distanceTo(camera.position);
-      const haze = Math.exp(-dist / 4500);
+      const haze = Math.exp(-dist / (1.36 * shaders.shared.uHaze.value));
       for (let k = 0; k < TRAIL; k++) {
         dir.copy(p[Math.max(0, k - 1)]).sub(p[Math.min(TRAIL - 1, k + 1)]);
         side.copy(p[k]).sub(camera.position).cross(dir);
         if (side.lengthSq() < 1e-6) side.set(0, 0, 0); else side.normalize();
-        const w = Math.max(rail ? 7 : 5.5, dist * 0.0045) * (1 - (0.55 * k) / TRAIL);
+        const w = Math.max(rail ? 7 : 5.5, dist * (dist > 6000 ? 0.0028 + 10.2 / dist : 0.0045)) * (1 - (0.55 * k) / TRAIL);
         const g = on ? haze * 1.05 * (1 - k / (TRAIL - 1)) ** 1.6 : 0;
         put(s + k * 2, p[k], side, -w, null, 0, c, g);
         put(s + k * 2 + 1, p[k], side, w, null, 0, c, g);
       }
-      const h = Math.max(rail ? 26 : 20, dist * 0.015);
+      const h = Math.max(rail ? 26 : 20, Math.min(dist, 6000) * 0.015 + Math.max(0, dist - 6000) * 0.007);
       const q = s + TRAIL * 2;
       [[-1, -1], [1, -1], [1, 1], [-1, 1]].forEach(([x, y], j) => put(q + j, p[0], right, x * h, up, y * h, c, on ? 1.25 * haze : 0));
 

@@ -1,5 +1,5 @@
-// npm run check: film, interactive mode and landmark coordinates, tested at the same time on dist/.
-import { mkdirSync, readFileSync } from 'node:fs';
+// npm run check: data, film, desktop and phone navigation, tested at the same time on dist/. Frame times come last, with the GPU to themselves.
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { open } from './browser.mjs';
 
 mkdirSync('output/check', { recursive: true });
@@ -26,19 +26,47 @@ function data() {
     const d = Math.hypot(e - s.origin_utm[0] - l.x, n - s.origin_utm[1] - l.y);
     expect(d < 0.25, `${l.name} scene position matches its WGS84 coordinates (${d.toFixed(2)} m)`);
   }
-  const sum = Object.values(s.buildings.height_methods).reduce((a, m) => a + m.count, 0);
-  expect(sum === s.buildings.total, `height methods add up to ${s.buildings.total} buildings`);
-}
-
-function cityTrees() {
-  const m = JSON.parse(readFileSync('dist/data/trees.json', 'utf8')), s = m.stats;
-  const sum = (o) => Object.values(o).reduce((a, n) => a + n, 0);
-  expect(s.downloaded === s.service_count && s.unique_asset_ids === s.service_count, `all ${s.service_count} City records downloaded once`);
-  expect(m.count + sum(s.excluded) === s.downloaded, `${m.count} trees drawn + ${s.excluded_total} excluded = ${s.downloaded}`);
-  expect(sum(s.all.by_archetype) === m.count && m.species.reduce((a, x) => a + x[5], 0) === m.count, 'archetype and species counts add up');
-  expect(readFileSync('dist/data/trees.bin').length === m.count * 12, 'trees.bin holds every tree');
-  // The only OSM point features ever drawn would have to come through base.json, and it has no tree layer.
+  const sum = (o) => Object.values(o).reduce((x, n) => x + n, 0), B = s.buildings, T = s.transit, R = s.trees, C = s.city_limits;
+  expect(C.features === 1 && Math.abs(C.shape_area_sq_mi - 100.6) < 0.2 && Math.abs(C.utm_area_sq_mi - 100.6) < 0.5, `city limits: 1 polygon, ${C.shape_area_sq_mi} sq mi in the layer, ${C.utm_area_sq_mi} as drawn`);
+  expect(s.neighborhoods.count === 129, `${s.neighborhoods.count} neighborhoods`);
+  expect(B.overture_retrieved === B.overture_source_bbox_count && B.overture_retrieved + B.osm_retrieved === B.retrieved, `buildings: all ${B.overture_retrieved} Overture rows in the box retrieved, plus ${B.osm_retrieved} from OSM`);
+  expect(B.drawn + sum(B.excluded) === B.retrieved && B.drawn === B.drawn_from_osm + B.drawn_from_overture_only, `buildings: ${B.drawn} drawn + ${B.excluded_total} excluded = ${B.retrieved}`);
+  expect(sum(Object.fromEntries(Object.entries(B.height_methods).map(([k, m]) => [k, m.count]))) === B.drawn, 'height methods add up to the buildings drawn');
+  expect(R.service_count === R.downloaded && R.downloaded === R.unique_asset_ids, `trees: service count, downloaded and unique ASSET_IDs are all ${R.service_count}`);
+  expect(R.drawn + sum(R.excluded) === R.downloaded, `trees: ${R.drawn} drawn + ${R.excluded_total} excluded = ${R.downloaded}`);
+  expect(T.trips_drawn + T.trips_outside_city_limits + T.trips_dropped_unmatched === T.trips_retrieved, `transit: ${T.trips_drawn} trips drawn + ${T.trips_outside_city_limits} outside the city = ${T.trips_retrieved}`);
+  const meta = JSON.parse(readFileSync('dist/data/trees.json', 'utf8'));
+  expect(meta.count === R.drawn && sum(R.all.by_archetype) === R.drawn && meta.species.reduce((x, m) => x + m[5], 0) === R.drawn, 'archetype and species counts add up');
   expect(!Object.keys(JSON.parse(readFileSync('dist/data/base.json', 'utf8'))).some((k) => /tree/i.test(k)), 'no OSM tree layer in the scene');
+
+  // Tiles: open every file and count what is really inside.
+  const m = JSON.parse(readFileSync('dist/data/tiles/manifest.json', 'utf8')), city = JSON.parse(readFileSync('dist/data/city.json', 'utf8'));
+  const inside = (x, y) => city.limits.filter((r) => {
+    let c = false;
+    for (let i = 0, j = r.length - 2; i < r.length; j = i, i += 2) if (r[i + 1] > y !== r[j + 1] > y && x < ((r[j] - r[i]) * (y - r[i + 1])) / (r[j + 1] - r[i + 1]) + r[i]) c = !c;
+    return c;
+  }).length % 2 === 1;
+  let bad = 0, buildings = 0, boxes = 0, trees = 0, out = 0, files = 0, bytes = 0;
+  for (const t of m.tiles) {
+    const [w, south] = t.bounds;
+    buildings += t.buildings; trees += t.trees;
+    for (const [k, n] of Object.entries(t.bytes)) {
+      const f = `dist/data/tiles/${t.id}.${k}.bin`;
+      if (!n) { bad += existsSync(f); continue; }
+      files++; bytes += n;
+      if (!existsSync(f) || statSync(f).size !== n) { bad++; continue; }
+      const b = readFileSync(f);
+      if (k === 'lo') boxes += b.readUInt32LE(0);
+      if (k === 'trees') {
+        if (n !== t.trees * 8) bad++;
+        for (let i = 0; i < n; i += 8) out += !inside((w + m.size / 2) * 10 + b.readInt16LE(i), (south + m.size / 2) * 10 + b.readInt16LE(i + 2));
+      }
+    }
+  }
+  expect(bad === 0 && files === s.tiles.files && bytes === s.tiles.total_bytes && readdirSync('dist/data/tiles').filter((f) => f.endsWith('.bin')).length === files, `${m.tiles.length} tiles, ${files} files, ${(bytes / 1e6).toFixed(2)} MB: all present at the size the manifest gives`);
+  expect(buildings === B.drawn && trees === R.drawn, 'tile counts add up to the buildings and trees drawn');
+  expect(B.drawn - boxes >= 0 && B.drawn - boxes < 60, `${boxes} buildings have a simple box (${B.drawn - boxes} under 1 sq m or drawn as the bridge)`);
+  expect(out <= 5, `trees are inside the city limits (${out} within rounding of the line)`);
 }
 
 async function film() {
@@ -83,50 +111,205 @@ async function film() {
   expect(errors.length === 0, `film: no console or page errors ${errors.join(' | ')}`);
 }
 
-async function interactive() {
-  const { pages: [p], errors, close } = await open({ query: '', viewport: { width: 1280, height: 800 } });
-  await p.waitForFunction(() => document.querySelectorAll('.mark').length === 3 && Number(document.getElementById('scrub').value) > 0.3, null, { timeout: 60000 });
-  await p.click('#play');
-  const t = () => p.inputValue('#scrub');
-  const t0 = await t(); await p.waitForTimeout(400);
-  expect(t0 === await t(), 'pause holds the time');
-  await p.locator('#scrub').fill('12');
-  await p.waitForTimeout(200);
-  expect((await p.textContent('#clock')) === '5:09 PM PST', 'scrubber sets the clock');
-  await p.click('#mode');
-  await p.waitForTimeout(300);
-  const before = await p.locator('.mark').first().getAttribute('style');
-  await p.mouse.move(640, 400); await p.mouse.down(); await p.mouse.move(800, 420, { steps: 6 }); await p.mouse.up();
-  await p.waitForTimeout(500);
-  expect(before !== await p.locator('.mark').first().getAttribute('style'), 'dragging orbits the camera');
-  const legend = await p.locator('#trees .row').count();
-  expect(legend === 10 && await p.locator('#trees').isVisible(), `tree legend lists ${legend} archetypes`);
-  const info = p.locator('#tree-info');
-  let found = null;
-  for (let y = 700; y > 380 && !found; y -= 24) for (let x = 400; x < 1240 && !found; x += 22) {
-    await p.mouse.move(x, y); await p.waitForTimeout(65);
-    if (await info.isVisible()) found = [x, y];
+const deg = (r) => (r * 180) / Math.PI;
+const view = (p) => p.evaluate(() => window.app.view);
+const rest = async (p, extra = 250) => { await p.waitForTimeout(80); await p.waitForFunction(() => !window.app.view.moving, null, { timeout: 15000 }); await p.waitForTimeout(extra); };
+const loaded = (p) => p.waitForFunction(() => window.app.tiles.settled, null, { timeout: 30000 });
+const far = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
+const hoods = () => Object.fromEntries(JSON.parse(readFileSync('dist/data/city.json', 'utf8')).neighborhoods.map(([n, x, y]) => [n, { x, z: -y }]));
+const card = async (p, press) => {
+  await loaded(p);
+  const size = p.viewportSize();
+  for (let k = 0; k < 12; k++) {
+    const t = await p.evaluate(([x, y]) => window.app.findTree(x, y), [size.width * (0.5 + 0.08 * ((k % 4) - 1.5)), size.height * (0.5 + 0.06 * (k % 3))]);
+    if (!t) continue;
+    await press(t.x, t.y);
+    await p.waitForTimeout(200);
+    if (await p.locator('#tree-info').isVisible()) {
+      const text = (await p.locator('#tree-info').innerText()).replace(/\n/g, ' / '), ring = await p.locator('#tree-ring').boundingBox();
+      const off = Math.hypot(ring.x + ring.width / 2 - t.x, ring.y + ring.height / 2 - t.y);
+      return text.startsWith(t.name) && off < 6 ? text : `wrong tree, ${off.toFixed(0)} px off: ${text}`;
+    }
   }
-  expect(!!found, 'pointing at a tree shows its details');
-  if (found) {
-    await p.mouse.down(); await p.mouse.up();
-    await p.mouse.move(640, 60); await p.waitForTimeout(150);
-    const text = await info.innerText();
-    expect(await info.isVisible() && /DBH/.test(text), `a click keeps them open: ${text.replace(/\n/g, ' / ')}`);
+  return '';
+};
+const cardOk = (text) => !text.startsWith('wrong') && /DBH/.test(text) && /Drawn \d+ m tall/.test(text) && /Deciduous|Evergreen|unknown/.test(text);
+
+async function desktop() {
+  const { pages: [p], errors, close } = await open({ query: '', viewport: { width: 1440, height: 900 } });
+  const say = (ok, what) => expect(ok, `desktop: ${what}`);
+  const places = hoods();
+  await rest(p);
+  const home = await view(p);
+  say(home.up > 10000 && Math.abs(home.heading) < 1e-6, `opens on the whole city from ${(home.up / 1000).toFixed(1)} km up`);
+  const names = await p.locator('#hud button, #controls button, #search-input').evaluateAll((l) => l.map((b) => ({ name: b.getAttribute('aria-label') || b.textContent, w: b.offsetWidth, h: b.offsetHeight, tab: b.tabIndex })));
+  say(names.every((n) => n.name && n.w >= 40 && n.h >= 40 && n.tab >= 0), `${names.length} controls are named, focusable and at least 40 px`);
+
+  await p.keyboard.press('/');
+  await p.keyboard.type('east sac');
+  say((await p.locator('#search-list li').first().innerText()).includes('East Sacramento'), 'typing suggests East Sacramento at once');
+  await p.keyboard.press('Enter');
+  await rest(p);
+  const there = await view(p);
+  say(far(there, places['East Sacramento']) < 5 && there.distance < 3000, `search flies to East Sacramento (${far(there, places['East Sacramento']).toFixed(1)} m off, ${(there.distance / 1000).toFixed(1)} km away)`);
+  await loaded(p);
+  const tiles = await p.evaluate(() => window.app.tiles);
+  say(tiles.full > 0 && tiles.lo > 0 && tiles.trees > 0 && tiles.megabytes < 6, `detail streamed in: ${tiles.lo} simple, ${tiles.full} full, ${tiles.trees} tree tiles, ${tiles.megabytes.toFixed(1)} MB`);
+
+  // Left-drag: the grabbed ground point stays under the cursor.
+  const grab = await p.evaluate(() => window.app.ground(700, 500));
+  await p.mouse.move(700, 500); await p.mouse.down(); await p.mouse.move(860, 610, { steps: 8 }); await p.waitForTimeout(120);
+  const held = await p.evaluate(() => window.app.ground(860, 610));
+  await p.mouse.up();
+  say(far(grab, held) < 1, `left-drag keeps the grabbed point under the cursor (${far(grab, held).toFixed(2)} m)`);
+  await rest(p);
+
+  // Right-drag and Ctrl+left-drag: orbit and tilt about the point under the cursor.
+  for (const [what, down, up] of [['right-drag', () => p.mouse.down({ button: 'right' }), () => p.mouse.up({ button: 'right' })],
+    ['Ctrl+left-drag', async () => { await p.keyboard.down('Control'); await p.mouse.down(); }, async () => { await p.mouse.up(); await p.keyboard.up('Control'); }]]) {
+    const a = await view(p);
+    await p.mouse.move(600, 520);
+    const at = await p.evaluate(() => window.app.ground(600, 520));
+    await down(); await p.mouse.move(760, 470, { steps: 8 }); await up(); await rest(p);
+    const b = await view(p), s = await p.evaluate((g) => window.app.screen(g.x, g.z), at);
+    say(Math.abs(deg(b.heading - a.heading)) > 20 && deg(b.tilt - a.tilt) > 5 && Math.hypot(s.x - 600, s.y - 520) < 2, `${what} turns ${deg(b.heading - a.heading).toFixed(0)} and tilts ${deg(b.tilt - a.tilt).toFixed(0)} degrees, pivot moved ${Math.hypot(s.x - 600, s.y - 520).toFixed(1)} px`);
   }
-  await p.screenshot({ path: 'output/check/explore.png' });
-  const ms = await p.evaluate(() => new Promise((done) => {
-    const at = []; const f = (n) => { at.push(n); if (at.length < 91) requestAnimationFrame(f); else done((at[90] - at[0]) / 90); }; requestAnimationFrame(f);
-  }));
-  console.log(`     explore: ${ms.toFixed(1)} ms per frame at 1280x800`);
-  await p.click('#mode'); await p.click('#play'); await p.waitForTimeout(300);
+
+  // Wheel: towards the cursor.
+  await p.mouse.move(900, 560);
+  const aim = await p.evaluate(() => window.app.ground(900, 560)), z0 = await view(p);
+  for (let k = 0; k < 6; k++) { await p.mouse.wheel(0, -240); await p.waitForTimeout(30); }
+  await rest(p);
+  const z1 = await view(p), aimed = await p.evaluate((g) => window.app.screen(g.x, g.z), aim);
+  say(z1.up < z0.up * 0.2 && Math.hypot(aimed.x - 900, aimed.y - 560) < 4, `wheel zooms from ${z0.up.toFixed(0)} to ${z1.up.toFixed(0)} m up, ground under the cursor moved ${Math.hypot(aimed.x - 900, aimed.y - 560).toFixed(1)} px`);
+
+  const text = await card(p, async (x, y) => { await p.mouse.move(x, y); await p.mouse.down(); await p.mouse.up(); });
+  say(cardOk(text), `clicking a tree opens its card: ${text}`);
+  await p.screenshot({ path: 'output/check/desktop-street.png' });
+  await p.keyboard.press('Escape');
+  await p.mouse.move(5, 895); await p.waitForTimeout(150);
+  say(!(await p.locator('#tree-info').isVisible()), 'Escape closes the card');
+
+  await p.click('#compass'); await rest(p);
+  const n = await view(p);
+  say(Math.abs(deg(n.heading)) < 0.01 && /rotate\(-?0deg\)/.test(await p.locator('#compass svg').getAttribute('style')), 'compass turns the view north');
+
+  // Tilt limit, by mouse and by key, from close to the ground.
+  await p.mouse.move(700, 300); await p.mouse.down({ button: 'right' });
+  let least = Infinity;
+  for (let k = 0; k < 14; k++) { await p.mouse.move(700, 300 - k * 60); await p.waitForTimeout(16); least = Math.min(least, (await view(p)).up); }
+  await p.mouse.up({ button: 'right' });
+  await p.keyboard.down('r'); await p.waitForTimeout(900); await p.keyboard.up('r');
+  await p.keyboard.down('+'); await p.waitForTimeout(1500); await p.keyboard.up('+'); await rest(p);
+  const low = await view(p);
+  say(Math.min(least, low.up) >= 2.99 && deg(low.tilt) <= 84.01, `camera stays above ground: lowest ${Math.min(least, low.up).toFixed(1)} m, tilt ${deg(low.tilt).toFixed(1)} degrees`);
+
+  await p.click('#home'); await rest(p);
+  const back = await view(p);
+  say(far(back, home) < 1 && Math.abs(back.distance - home.distance) < 1, 'home returns to the whole city');
+
+  const moves = { ArrowUp: (a, b) => b.z < a.z, s: (a, b) => b.z > a.z, ArrowLeft: (a, b) => b.x < a.x, d: (a, b) => b.x > a.x, '+': (a, b) => b.distance < a.distance, '-': (a, b) => b.distance > a.distance,
+    e: (a, b) => b.heading > a.heading, q: (a, b) => b.heading < a.heading, r: (a, b) => b.tilt > a.tilt, f: (a, b) => b.tilt < a.tilt };
+  const failed = [];
+  for (const [k, ok] of Object.entries(moves)) { const a = await view(p); await p.keyboard.press(k, { delay: 60 }); await rest(p, 0); if (!ok(a, await view(p))) failed.push(k); }
+  await p.keyboard.press('e', { delay: 200 }); await p.keyboard.press('n'); await rest(p);
+  if (Math.abs((await view(p)).heading) > 1e-4) failed.push('n');
+  await p.keyboard.press('h'); await rest(p);
+  if (far(await view(p), home) > 1) failed.push('h');
+  say(!failed.length, `keyboard: arrows, WASD, + -, Q E, R F, N, H ${failed.length ? `failed: ${failed}` : 'all work'}`);
+  const d0 = (await view(p)).distance;
+  await p.click('#zoom-in'); await rest(p); const d1 = (await view(p)).distance; await p.click('#zoom-out'); await rest(p);
+  say(Math.abs(d1 / d0 - 0.5) < 0.02 && Math.abs((await view(p)).distance / d0 - 1) < 0.02, 'zoom buttons halve and double the distance');
+
+  // Address search: the live service, then the same with the service out of reach.
+  const status = p.locator('#search-status');
+  await p.fill('#search-input', '915 I St'); await p.press('#search-input', 'Enter');
+  await p.waitForFunction(() => window.app.view.distance < 1000 || /outside|No address|not available/.test(document.getElementById('search-status').textContent), null, { timeout: 15000 });
+  await rest(p);
+  const hall = await view(p), live = hall.distance < 1000;
+  if (live) say(far(hall, { x: -340, z: -98 }) < 150, `live address search finds 915 I St, City Hall (${far(hall, { x: -340, z: -98 }).toFixed(0)} m from the point ArcGIS gives)`);
+  else console.log(`note desktop: address service gave no result just now: ${await status.innerText()}`);
+  await p.route('**/geocoding.geo.census.gov/**', (r) => r.fulfill({ contentType: 'text/javascript', body: "parent.postMessage({}, '*')" }));
+  await p.fill('#search-input', '100 Nowhere St'); await p.press('#search-input', 'Enter');
+  await status.filter({ hasText: 'not available' }).waitFor({ timeout: 5000 });
+  await p.fill('#search-input', 'oak park'); await p.press('#search-input', 'Enter'); await rest(p);
+  say(far(await view(p), places['Central Oak Park']) < 5, 'without the address service, neighborhood search still flies');
+
+  // Mode switch, scrubber, legend.
+  await p.click('#tree-total');
+  say(await p.locator('#trees .row').count() === 10, 'tree legend lists 10 archetypes');
+  await p.click('#play'); await p.locator('#scrub').fill('12'); await p.waitForTimeout(100);
+  await p.click('#mode'); await p.waitForTimeout(400);
+  say((await p.textContent('#clock')) === '5:09 PM PST' && await p.locator('#head h1').isVisible() && !(await p.locator('#hud').isVisible()), 'Film button and scrubber show the film at 5:09 PM');
   await p.screenshot({ path: 'output/check/film-browser.png' });
   await close();
-  expect(errors.length === 0, `interactive: no console or page errors ${errors.join(' | ')}`);
+  say(!errors.length, `no console or page errors ${errors.join(' | ')}`);
+}
+
+async function mobile() {
+  const { pages: [p], errors, close } = await open({ query: '', viewport: { width: 390, height: 844 }, context: { hasTouch: true, isMobile: true, deviceScaleFactor: 3 } });
+  const say = (ok, what) => expect(ok, `phone: ${what}`);
+  const cdp = await p.context().newCDPSession(p);
+  const touch = (type, pts) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: pts.map(([x, y], id) => ({ x, y, id })) });
+  const gesture = async (from, to, steps = 10) => {
+    await touch('touchStart', from);
+    for (let k = 1; k <= steps; k++) { await touch('touchMove', from.map((f, i) => f.map((v, j) => v + ((to[i][j] - v) * k) / steps))); await p.waitForTimeout(16); }
+    await p.waitForTimeout(80);
+    await touch('touchEnd', []);
+    await rest(p);
+  };
+  await rest(p);
+  await p.screenshot({ path: 'output/check/phone-home.png' });
+  const fits = await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth && [...document.querySelectorAll('#hud button, #controls button, #search-input')].every((b) => { const r = b.getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth && r.bottom <= innerHeight && r.width >= 40 && r.height >= 40; }));
+  say(fits, 'controls fit the screen and are at least 40 px');
+  await p.tap('#search-input'); await p.keyboard.type('natomas park'); await p.tap('#search-list li >> nth=0'); await rest(p);
+  let a = await view(p);
+  say(far(a, hoods()['Natomas Park']) < 5, 'search flies to Natomas Park');
+  await gesture([[195, 420]], [[120, 520]]);
+  let b = await view(p);
+  say(far(a, b) > 30 && Math.abs(b.up - a.up) < 1, `one finger pans (${far(a, b).toFixed(0)} m)`);
+  a = b; await gesture([[165, 400], [225, 440]], [[90, 350], [300, 490]]); b = await view(p);
+  say(b.up < a.up * 0.5 && Math.abs(deg(b.heading - a.heading)) < 3, `pinch zooms in (${a.up.toFixed(0)} to ${b.up.toFixed(0)} m up)`);
+  a = b; await gesture([[115, 420], [275, 420]], [[138, 363], [252, 477]]); b = await view(p);
+  say(Math.abs(deg(b.heading - a.heading)) > 25, `two-finger twist turns ${deg(b.heading - a.heading).toFixed(0)} degrees`);
+  a = b; await gesture([[140, 460], [250, 460]], [[140, 400], [250, 400]]); b = await view(p);
+  say(deg(b.tilt - a.tilt) > 10 && Math.abs(b.heading - a.heading) < 0.02, `two fingers up tilt ${deg(b.tilt - a.tilt).toFixed(0)} degrees`);
+  const text = await card(p, (x, y) => p.touchscreen.tap(x, y));
+  say(cardOk(text), `tapping a tree opens its card: ${text}`);
+  await p.screenshot({ path: 'output/check/phone-street.png' });
+  await p.tap('#compass'); await rest(p);
+  say(Math.abs((await view(p)).heading) < 1e-4, 'compass turns the view north');
+  await p.tap('#home'); await rest(p);
+  say((await view(p)).up > 10000, 'home returns to the whole city');
+  await close();
+  say(!errors.length, `no console or page errors ${errors.join(' | ')}`);
+}
+
+/** Two numbers per view: what the screen loop achieves (capped by the display rate) and what a frame really costs with the cap off. */
+async function speed() {
+  const views = { citywide: null, street: { x: 3900, z: 1500, heading: 0.5, tilt: 1.2, distance: 220 } };
+  for (const [name, opts] of [['desktop 1440x900', { viewport: { width: 1440, height: 900 } }], ['phone layout 390x844 at 1.75x (on this GPU, not a phone)', { viewport: { width: 390, height: 844 }, context: { hasTouch: true, isMobile: true, deviceScaleFactor: 3 } }]]) {
+    const { pages: [p], errors, close } = await open({ query: '', ...opts });
+    if (name.startsWith('desktop')) console.log(`     GPU: ${await p.evaluate(() => window.app.gpu)}`);
+    for (const [where, to] of Object.entries(views)) {
+      if (to) await p.evaluate((v) => window.app.jump(v), to);
+      await p.waitForTimeout(300); await loaded(p); await p.waitForTimeout(700);
+      const r = await p.evaluate(async () => {
+        const at = await new Promise((done) => { const l = []; const f = (n) => { l.push(n); if (l.length < 181) requestAnimationFrame(f); else done(l); }; requestAnimationFrame(f); });
+        const c = window.app.cost(70).slice(10).sort((x, y) => x - y);
+        return { fps: 180000 / (at[180] - at[0]), median: c[30], p95: c[56], q: window.app.quality };
+      });
+      console.log(`     ${name}, ${where}: ${r.fps.toFixed(0)} fps on screen; ${r.median.toFixed(1)} ms per frame uncapped (95th percentile ${r.p95.toFixed(1)} ms); ${r.q.calls} draw calls, ${(r.q.triangles / 1e6).toFixed(2)} M triangles, pixel ratio ${r.q.pixelRatio}`);
+      expect(r.median < 33, `${name}, ${where}: a frame takes under 33 ms`);
+    }
+    await close();
+    expect(!errors.length, `${name}: no errors while measuring ${errors.join(' | ')}`);
+  }
 }
 
 data();
-cityTrees();
-await Promise.all([film(), interactive()]);
+const only = process.argv.slice(2), run = (n, f) => (!only.length || only.includes(n) ? f() : null);
+await Promise.all([run('film', film), run('desktop', desktop), run('mobile', mobile)].map((j) => j?.catch?.((e) => expect(false, `stopped: ${e.message.split('\n')[0]}`))));
+await run('speed', speed);
 if (failures.length) { console.error(`${failures.length} check(s) failed`); process.exit(1); }
 console.log('All checks passed');

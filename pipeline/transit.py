@@ -8,10 +8,11 @@ import pandas as pd
 import shapely
 from shapely.geometry import LineString
 
-from config import LEAD_S, RAW, SERVICE_DATE, STEP_S, WINDOW
-from scene import AREA, ORIGIN, _fwd
+from config import LEAD_S, ORIGIN, RAW, SERVICE_DATE, STEP_S, WINDOW
+from scene import LIMITS, _fwd
 
 HIDDEN = -32768
+SCALE = 0.5  # metres per unit, so that int16 reaches both ends of the city
 
 
 def _secs(s):
@@ -81,8 +82,9 @@ def transit():
     st["t"] = st.departure_time.map(_secs)
     st["seq"] = st.stop_sequence.astype(int)
     span = st.groupby("trip_id").t.agg(["min", "max"])
-    live = span[(span["min"] < WINDOW[1]) & (span["max"] > WINDOW[0] - LEAD_S)].index
-    in_window = int(((span["min"] < WINDOW[1]) & (span["max"] > WINDOW[0])).sum())
+    # In the window by the timetable. A trip that ends at 17:00 or starts at 17:15 sharp is not.
+    live = span[(span["min"] < WINDOW[1]) & (span["max"] > WINDOW[0])].index
+    in_window = len(live)
 
     stops = rd("stops.txt").set_index("stop_id")
     sx, sy = _fwd.transform(stops.stop_lon.astype(float).values, stops.stop_lat.astype(float).values)
@@ -97,6 +99,7 @@ def transit():
     times = np.arange(WINDOW[0] - LEAD_S, WINDOW[1] + STEP_S, STEP_S)
     inwin = times >= WINDOW[0]
     rows, tracks, offsets, dropped, speeds = [], [], [], 0, []
+    outside = 0
     for tid, g in st[st.trip_id.isin(live)].groupby("trip_id"):
         g = g.sort_values("seq")
         trip = trips.loc[tid]
@@ -107,18 +110,23 @@ def transit():
             continue
         tk, sk = _spread(g.t.values, s)
         pts = shapely.get_coordinates(shapely.line_interpolate_point(line, np.interp(times, tk, sk)))
-        ok = (times >= tk[0]) & (times <= tk[-1]) & shapely.contains_xy(AREA, pts[:, 0], pts[:, 1])
+        ok = (times >= tk[0]) & (times <= tk[-1]) & shapely.contains_xy(LIMITS, pts[:, 0], pts[:, 1])
         if not (ok & inwin).any():
+            outside += 1
             continue
+        if np.abs(pts[ok]).max() / SCALE > 32000:
+            raise SystemExit("a vehicle is outside the int16 range")
         offsets.extend(off)
         both = ok[1:] & ok[:-1]
         speeds.extend((np.hypot(*np.diff(pts, axis=0).T) / STEP_S)[both])
         q = np.full((len(times), 2), HIDDEN, np.int16)
-        q[ok] = np.round(pts[ok] * 4).astype(np.int16)
+        q[ok] = np.round(pts[ok] / SCALE).astype(np.int16)
         rail = trip.route_type in ("0", "1", "2")
         rows.append({"trip": tid, "route": trip.route_short_name, "rail": rail, "block": trip.block_id})
         tracks.append(q)
     order = sorted(range(len(rows)), key=lambda i: (not rows[i]["rail"], rows[i]["trip"]))
+    if len(rows) + outside + dropped != in_window:
+        raise SystemExit(f"trips do not reconcile: {len(rows)} drawn, {outside} outside, {dropped} unmatched, {in_window} in window")
     rows, track = [rows[i] for i in order], np.stack([tracks[i] for i in order])
     vis = (track[:, :, 0] != HIDDEN)[:, inwin]
     rail = np.array([r["rail"] for r in rows])
@@ -131,10 +139,11 @@ def transit():
         "service_ids": sorted(services), "feed_version": feed.feed_version,
         "feed_covers": [feed.feed_start_date, feed.feed_end_date],
         "window": "17:00-17:15 PST", "sample_step_s": STEP_S,
-        "trips_in_window_systemwide": in_window,
-        "trips_in_window_in_area": len(rows),
-        "light_rail_trips_in_area": int(rail.sum()), "bus_trips_in_area": int((~rail).sum()),
-        "routes_in_area": {"light_rail": sorted({r["route"] for r in rows if r["rail"]}),
+        "trips_in_window_systemwide": in_window, "trips_retrieved": in_window,
+        "trips_drawn": len(rows), "trips_outside_city_limits": outside,
+        "trips_in_window_in_city": len(rows),
+        "light_rail_trips_in_city": int(rail.sum()), "bus_trips_in_city": int((~rail).sum()),
+        "routes_in_city": {"light_rail": sorted({r["route"] for r in rows if r["rail"]}),
                            "bus": sorted({r["route"] for r in rows if not r["rail"]}, key=lambda r: r.zfill(5))},
         "peak_vehicles": int(n[peak]), "peak_time": f"{at // 3600:02d}:{at % 3600 // 60:02d}:{at % 60:02d}",
         "peak_light_rail": int(vis[rail].sum(0)[peak]), "peak_bus": int(vis[~rail].sum(0)[peak]),

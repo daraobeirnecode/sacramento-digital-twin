@@ -1,9 +1,9 @@
 {
-  "study_area_wgs84": [
-    -121.525,
-    38.558,
-    -121.455,
-    38.604
+  "bbox_wgs84": [
+    -121.562,
+    38.436,
+    -121.361,
+    38.687
   ],
   "crs": "EPSG:32610",
   "origin_utm": [
@@ -11,60 +11,81 @@
     4271362
   ],
   "sources": {
-    "osm_timestamp": "2026-12-29T04:51:20Z",
+    "osm_timestamp": [
+      "2026-12-28T20:36:08Z",
+      "2026-12-29T07:28:05Z"
+    ],
     "overture_release": "2026-12-16.0"
   },
   "buildings": {
-    "total": 15027,
+    "total": 169970,
+    "osm_retrieved": 182905,
+    "overture_source_bbox_count": 262690,
+    "overture_retrieved": 262690,
+    "retrieved": 445595,
+    "drawn": 169970,
+    "drawn_from_osm": 121965,
+    "drawn_from_overture_only": 48005,
+    "excluded": {
+      "osm_outside_city_limits": 60940,
+      "overture_from_osm_but_gone_from_osm": 2,
+      "overture_outside_city_limits": 93086,
+      "overture_same_as_osm_building": 121597
+    },
+    "excluded_total": 275625,
     "height_methods": {
       "osm_height": {
-        "count": 67,
-        "share_pct": 0.45
+        "count": 289,
+        "share_pct": 0.17
       },
       "overture_height": {
-        "count": 9529,
-        "share_pct": 63.41
+        "count": 145637,
+        "share_pct": 85.68
       },
       "osm_levels": {
-        "count": 202,
-        "share_pct": 1.34
+        "count": 292,
+        "share_pct": 0.17
       },
       "overture_floors": {
         "count": 0,
-        "share_pct": 0.0
+        "share_pct": 0
       },
       "default": {
-        "count": 5229,
-        "share_pct": 34.8
+        "count": 23752,
+        "share_pct": 13.97
       }
     },
-    "height_attribute": 9596,
-    "height_attribute_pct": 63.86,
+    "height_attribute": 145926,
+    "height_attribute_pct": 85.85,
     "height_m": {
-      "median": 6.0,
-      "max": 128.0
+      "median": 4.77,
+      "max": 128
     },
     "level_height_m": 3.2,
-    "default_height_m": 6.0,
-    "solids_drawn": 15144,
+    "default_height_m": 6,
+    "solids_drawn": 170085,
+    "overview_boxes": 15104,
+    "overview_light_cells": 30326,
     "notes": {
-      "buildings_drawn_from_parts": 34,
-      "osm_parts_used": 132,
-      "outside_area": 83,
-      "overture_height_from Microsoft ML Buildings": 9529,
-      "overture_height_well_below_osm_levels": 30,
-      "overture_match_id": 14820,
-      "overture_match_none": 201,
-      "overture_match_overlap": 6
+      "buildings_drawn_from_parts": 33,
+      "drawn_across_the_city_line": 8,
+      "osm_parts_used": 118,
+      "overture_height_from Microsoft ML Buildings": 145637,
+      "overture_height_well_below_osm_levels": 45,
+      "overture_match_id": 121013,
+      "overture_match_none": 387,
+      "overture_match_overlap": 565,
+      "overture_only_from Microsoft ML Buildings": 48005,
+      "repaired": 2
     }
   },
   "base": {
-    "road_ways_context": 4703,
-    "road_ways_in_area": 2685,
-    "road_km_in_area": 393.8,
-    "rail_ways": 229,
-    "water_polygons": 87,
-    "green_polygons": 204
+    "road_ways_context": 11635,
+    "road_ways_in_city": 15306,
+    "road_km_in_city": 2955,
+    "rail_ways": 697,
+    "water_polygons": 241,
+    "green_polygons": 1187
   },
   "landmarks": [
     {
@@ -74,14 +95,14 @@
       "lat": 38.580622,
       "x": -1612.8,
       "y": -67.9,
-      "top_m": 49.0
+      "top_m": 49
     },
     {
       "name": "Golden 1 Center",
       "osm": "way/313991370",
       "lon": -121.499506,
       "lat": 38.580205,
-      "x": -827.0,
+      "x": -827,
       "y": -101.4,
       "top_m": 19.2
     },
@@ -92,7 +113,7 @@
       "lat": 38.576649,
       "x": -314.3,
       "y": -487.8,
-      "top_m": 64.0
+      "top_m": 64
     }
   ],
   "transit": {
@@ -109,46 +130,324 @@
     "window": "17:00-17:15 PST",
     "sample_step_s": 2,
     "trips_in_window_systemwide": 171,
-    "trips_in_window_in_area": 39,
-    "light_rail_trips_in_area": 10,
-    "bus_trips_in_area": 29,
-    "routes_in_area": {
+    "trips_retrieved": 171,
+    "trips_drawn": 111,
+    "trips_outside_city_limits": 60,
+    "trips_in_window_in_city": 111,
+    "light_rail_trips_in_city": 18,
+    "bus_trips_in_city": 93,
+    "routes_in_city": {
       "light_rail": [
         "Blue",
         "Gold",
         "Green"
       ],
       "bus": [
+        "1",
         "11",
+        "13",
+        "15",
+        "19",
+        "23",
+        "25",
         "30",
         "38",
         "51",
+        "56",
+        "61",
         "62",
         "67",
         "68",
+        "81",
+        "82",
+        "84",
         "86",
+        "87",
         "88",
+        "102",
         "103",
         "106",
+        "113",
         "129",
+        "137",
         "142"
       ]
     },
-    "peak_vehicles": 27,
-    "peak_time": "17:05:00",
-    "peak_light_rail": 8,
-    "peak_bus": 19,
-    "peak_distinct_blocks": 27,
-    "min_vehicles": 19,
+    "peak_vehicles": 81,
+    "peak_time": "17:04:00",
+    "peak_light_rail": 13,
+    "peak_bus": 68,
+    "peak_distinct_blocks": 81,
+    "min_vehicles": 67,
     "trips_dropped_unmatched": 0,
     "stop_to_shape_offset_m": {
-      "median": 7.4,
-      "max": 34.4
+      "median": 7.5,
+      "max": 416.5
     },
     "speed_mps": {
-      "median": 4.2,
-      "p99": 13.5,
-      "max": 16.3
+      "median": 5.7,
+      "p99": 16.3,
+      "max": 19
     }
+  },
+  "trees": {
+    "source": "City of Sacramento, City Maintained Trees",
+    "layer": "https://services5.arcgis.com/54falWtcpty3V47Z/arcgis/rest/services/City_Maintained_Trees/FeatureServer/0",
+    "fetched": "2026-12-29T07:30:01.425Z",
+    "layer_edited": "2026-12-27T12:32:34.766Z",
+    "service_count": 112747,
+    "downloaded": 112747,
+    "unique_asset_ids": 112747,
+    "drawn": 105372,
+    "excluded": {
+      "vacant site": 5352,
+      "unplantable site": 609,
+      "stump": 327,
+      "dead tree": 109,
+      "no geometry": 0,
+      "repeated ASSET_ID": 0,
+      "repeated GISOBJID": 5,
+      "outside city limits": 973
+    },
+    "excluded_total": 7375,
+    "at_water_level": 53,
+    "names": {
+      "botanical": 98666,
+      "none": 395,
+      "matched common name": 5269,
+      "word in common name": 1042
+    },
+    "dbh_default_class": {
+      "broad": "7 to 12 in",
+      "oak_deciduous": "4 to 6 in",
+      "oak_evergreen": "4 to 6 in",
+      "columnar": "7 to 12 in",
+      "ornamental": "0 to 3 in",
+      "broad_evergreen": "7 to 12 in",
+      "palm_fan": "13 to 18 in",
+      "palm_date": "25 to 36 in",
+      "conifer": "7 to 12 in",
+      "generic": "0 to 3 in"
+    },
+    "unmapped": [
+      {
+        "name": "Other (species not recorded)",
+        "common": "Other (species not recorded)",
+        "count": 318,
+        "pct": 46.56
+      },
+      {
+        "name": "Unknown spp",
+        "common": "Unknown (species not recorded)",
+        "count": 138,
+        "pct": 20.2
+      },
+      {
+        "name": "Yucca faxoniana",
+        "common": "Yucca",
+        "count": 110,
+        "pct": 16.11
+      },
+      {
+        "name": "Not recorded",
+        "common": "Not recorded",
+        "count": 36,
+        "pct": 5.27
+      },
+      {
+        "name": "Musa spp",
+        "common": "Banana",
+        "count": 22,
+        "pct": 3.22
+      },
+      {
+        "name": "Smoketree",
+        "common": "Smoketree",
+        "count": 16,
+        "pct": 2.34
+      },
+      {
+        "name": "Mesquite",
+        "common": "Mesquite",
+        "count": 16,
+        "pct": 2.34
+      },
+      {
+        "name": "Xylosma congestum",
+        "common": "Xylosma",
+        "count": 7,
+        "pct": 1.02
+      },
+      {
+        "name": "Feijoa sellowiana",
+        "common": "Pineapple guava",
+        "count": 6,
+        "pct": 0.88
+      },
+      {
+        "name": "Corylus colurna",
+        "common": "Hazel Turkish",
+        "count": 3,
+        "pct": 0.44
+      }
+    ],
+    "all": {
+      "trees": 105372,
+      "by_archetype": {
+        "broad": 47262,
+        "oak_deciduous": 14699,
+        "oak_evergreen": 4649,
+        "columnar": 7595,
+        "ornamental": 11447,
+        "broad_evergreen": 6431,
+        "palm_fan": 2442,
+        "palm_date": 893,
+        "conifer": 9271,
+        "generic": 683
+      },
+      "deciduous": 81003,
+      "evergreen": 23686,
+      "leaf_unknown": 683,
+      "deciduous_pct": 76.87,
+      "dbh_default": 349,
+      "dbh_default_pct": 0.33,
+      "generic_pct": 0.65,
+      "top_species": [
+        {
+          "name": "Platanus X acerifolia",
+          "common": "London plane tree",
+          "count": 13234,
+          "pct": 12.56
+        },
+        {
+          "name": "Quercus lobata",
+          "common": "Valley oak",
+          "count": 8468,
+          "pct": 8.04
+        },
+        {
+          "name": "Pistacia chinensis",
+          "common": "Chinese pistache",
+          "count": 6001,
+          "pct": 5.7
+        },
+        {
+          "name": "Zelkova serrata",
+          "common": "Japanese zelkova",
+          "count": 4506,
+          "pct": 4.28
+        },
+        {
+          "name": "Lagerstroemia indica",
+          "common": "Crape myrtle",
+          "count": 4458,
+          "pct": 4.23
+        },
+        {
+          "name": "Pyrus calleryana spp",
+          "common": "Flowering ornamental pear",
+          "count": 3114,
+          "pct": 2.96
+        },
+        {
+          "name": "Sequoia sempervirens",
+          "common": "Coast redwood",
+          "count": 3040,
+          "pct": 2.89
+        },
+        {
+          "name": "Quercus rubra",
+          "common": "Red oak",
+          "count": 2640,
+          "pct": 2.51
+        },
+        {
+          "name": "Acer rubrum",
+          "common": "Red maple",
+          "count": 2366,
+          "pct": 2.25
+        },
+        {
+          "name": "Quercus agrifolia",
+          "common": "Coast live oak",
+          "count": 1871,
+          "pct": 1.78
+        }
+      ]
+    }
+  },
+  "city_limits": {
+    "layer": "https://services5.arcgis.com/54falWtcpty3V47Z/arcgis/rest/services/City_Boundary/FeatureServer/0",
+    "name": "GIS.CITIES_SAC_COUNTY",
+    "where": "DISTRICT = 'CITY OF SACRAMENTO'",
+    "features": 1,
+    "fetched": "2026-12-29T07:28:59Z",
+    "rings": 2,
+    "shape_area_sq_mi": 100.63,
+    "utm_area_sq_mi": 100.6
+  },
+  "neighborhoods": {
+    "layer": "https://services5.arcgis.com/54falWtcpty3V47Z/arcgis/rest/services/Neighborhoods/FeatureServer/0",
+    "count": 129,
+    "fetched": "2026-12-29T07:29:02Z"
+  },
+  "tiles": {
+    "size_m": 1500,
+    "count": 163,
+    "with_buildings": 161,
+    "with_trees": 140,
+    "files": 464,
+    "bytes": {
+      "min": 32,
+      "median": 56616,
+      "max": 179378
+    },
+    "total_bytes": 9432460
+  },
+  "lod0": {
+    "files": {
+      "base.json": {
+        "bytes": 1126751,
+        "gzip": 433791
+      },
+      "massing.bin": {
+        "bytes": 241664,
+        "gzip": 207488
+      },
+      "lights.bin": {
+        "bytes": 181956,
+        "gzip": 81058
+      },
+      "canopy.bin": {
+        "bytes": 72018,
+        "gzip": 46468
+      },
+      "city.json": {
+        "bytes": 47499,
+        "gzip": 20695
+      },
+      "trees.json": {
+        "bytes": 18941,
+        "gzip": 6513
+      },
+      "transit.json": {
+        "bytes": 281,
+        "gzip": 87
+      },
+      "transit.bin": {
+        "bytes": 213564,
+        "gzip": 121357
+      },
+      "tiles/manifest.json": {
+        "bytes": 21243,
+        "gzip": 4289
+      }
+    },
+    "bytes": 1923917,
+    "gzip_bytes": 921746
+  },
+  "payload": {
+    "total_bytes": 11356377,
+    "note": "overview files plus every tile, without stats.json"
   }
 }

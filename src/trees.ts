@@ -1,21 +1,17 @@
 import * as THREE from 'three';
-import { WATER_Y } from './city';
 import type { Archetype, TreeMeta } from './data';
+import { random } from './geometry';
 import * as shaders from './shaders';
+import type { TreeData } from './tile.worker';
 
 const BARK = 0;
 const LEAF = 1;
 const TWIG = 2;
-/** Fog leaves under 3% of a tree's contrast at this distance. */
-const FAR = 7500;
+/** Trees further away than this cannot be picked. */
+const PICK = 4000;
+/** Plain layer: seen by the main camera, mirrored in the rivers only in the film. */
+const PLAIN = 1;
 const V = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
-
-const random = (seed: number) => () => {
-  seed = (seed + 0x6d2b79f5) | 0;
-  let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
-  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-};
 
 /** Draws in a unit box: y from 0 to 1 is the tree height, x and z from -0.5 to 0.5 the crown width. */
 class Shape {
@@ -167,153 +163,194 @@ const LOOKS: Record<string, Look> = {
   } },
 };
 
-interface Kind { info: Archetype; mesh: THREE.InstancedMesh; matrix: Float32Array; light: Float32Array; shown: THREE.InstancedBufferAttribute; ids: Uint32Array }
-export interface TreeInfo { common: string; botanical: string; dbh: string; recorded: boolean; archetype: Archetype; position: THREE.Vector3; distance: number }
+/** Simple crowns: centre and half height of the crown, taper to a point, cover (below 1 for bare trees). */
+const SIMPLE: Record<string, [number, number, number, number]> = {
+  broad: [0.64, 0.34, 0, 0.62], oak_deciduous: [0.58, 0.32, 0, 0.66], oak_evergreen: [0.60, 0.37, 0, 1], columnar: [0.55, 0.42, 0.25, 0.66], ornamental: [0.70, 0.27, 0, 0.62],
+  broad_evergreen: [0.60, 0.38, 0, 1], palm_fan: [0.91, 0.07, 0, 1], palm_date: [0.77, 0.16, 0, 1], conifer: [0.55, 0.45, 1, 1], generic: [0.62, 0.35, 0, 0.66],
+};
 
+interface Kind { info: Archetype; geometry: THREE.BufferGeometry; material: THREE.ShaderMaterial; mesh: THREE.InstancedMesh; shown: THREE.InstancedBufferAttribute; room: number; count: number }
+interface Patch { data: TreeData; box: THREE.Box3; far: THREE.Mesh; kinds: Uint32Array }
+export interface TreeInfo { common: string; botanical: string; dbh: string; recorded: boolean; height: number; archetype: Archetype; position: THREE.Vector3; distance: number }
+
+/** Detailed trees within shared.uNear of the camera are gathered from the loaded tiles. Each tile draws the rest as simple crowns. */
 export class Trees {
   readonly group = new THREE.Group();
-  readonly count: number;
+  /** Detailed trees in view, and all trees in tiles that are drawn. */
   visible = 0;
+  loaded = 0;
   private kinds: Kind[];
-  /** Per tree: x, ground y, z, height, crown width. */
-  private place: Float32Array;
+  private patches = new Map<string, Patch>();
+  private unit: THREE.BufferGeometry;
+  private far: THREE.ShaderMaterial;
 
-  constructor(private meta: TreeMeta, private data: DataView, lamps: number[]) {
-    const n = (this.count = meta.count);
-    if (data.byteLength !== n * 12) throw new Error('trees.bin does not match trees.json');
-    this.place = new Float32Array(n * 5);
-
-    const cell = (x: number, z: number) => Math.floor(x / 40) * 10007 + Math.floor(z / 40);
-    const grid = new Map<number, number[]>();
-    for (let i = 0; i < lamps.length; i += 3) {
-      const k = cell(lamps[i], lamps[i + 2]);
-      (grid.get(k) ?? grid.set(k, []).get(k)!).push(lamps[i], lamps[i + 2]);
-    }
-    const exposure = (x: number, z: number) => {
-      let best = 1e9;
-      for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) {
-        const near = grid.get(cell(x + i * 40, z + j * 40)) ?? [];
-        for (let k = 0; k < near.length; k += 2) best = Math.min(best, (near[k] - x) ** 2 + (near[k + 1] - z) ** 2);
-      }
-      return Math.exp(-best / 260);
-    };
-
+  constructor(private meta: TreeMeta) {
     this.kinds = meta.archetypes.map((info, a) => {
       const look = LOOKS[info.key];
       const shape = new Shape(a + 1);
       look.draw(shape);
-      const material = new THREE.ShaderMaterial({
-        ...shaders.tree, side: THREE.DoubleSide, alphaToCoverage: !!look.twigs,
+      const geometry = shape.build();
+      const material = shaders.material(shaders.tree, {
+        alphaToCoverage: !!look.twigs,
         uniforms: { uBark: { value: new THREE.Vector3(...look.bark) }, uLeaf: { value: new THREE.Vector3(...look.leaf) }, uTwigs: { value: look.twigs ?? 1 } },
       });
-      const geometry = shape.build();
-      const mesh = new THREE.InstancedMesh(geometry, material, Math.max(1, info.count));
-      const shown = new THREE.InstancedBufferAttribute(new Float32Array(Math.max(1, info.count) * 2), 2).setUsage(THREE.DynamicDrawUsage);
-      geometry.setAttribute('aLight', shown);
-      mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-      mesh.frustumCulled = false;
-      mesh.renderOrder = 4;
-      mesh.name = info.key;
-      this.group.add(mesh);
-      return { info, mesh, shown, matrix: new Float32Array(info.count * 16), light: new Float32Array(info.count * 2), ids: new Uint32Array(info.count) };
+      const kind = { info, geometry, material, room: 0, count: 0 } as Kind;
+      this.grow(kind, 256);
+      return kind;
     });
-
-    const next = this.kinds.map(() => 0);
-    const m = new THREE.Matrix4();
-    const turn = new THREE.Quaternion();
-    const up = V(0, 1, 0);
-    for (let i = 0; i < n; i++) {
-      const { species, dbh, flags } = this.record(i);
-      const [, , a, hx, wx] = meta.species[species];
-      const { info, matrix, light, ids } = this.kinds[a];
-      const cm = meta.dbh[dbh][1] * 2.54;
-      const rnd = random(data.getInt32(i * 12, true) * 31 + data.getInt32(i * 12 + 4, true));
-      const h = Math.max(1.6, (1.4 + (info.hMax - 1.4) * (1 - Math.exp(-info.hRate * cm))) * hx) * (0.90 + 0.20 * rnd());
-      const w = Math.max(0.9, info.wMax * (1 - Math.exp(-info.wRate * cm)) * wx) * (0.90 + 0.20 * rnd());
-      const x = data.getInt32(i * 12, true) / 10;
-      const z = -data.getInt32(i * 12 + 4, true) / 10;
-      const y = flags & 2 ? WATER_Y : 0;
-      this.place.set([x, y, z, h, w], i * 5);
-      const k = next[a]++;
-      m.compose(V(x, y, z), turn.setFromAxisAngle(up, rnd() * 2 * Math.PI), V(w, h, w)).toArray(matrix, k * 16);
-      light.set([exposure(x, z), rnd()], k * 2);
-      ids[k] = i;
-    }
+    // A ball of 20 faces for the crown and three for the stem, told apart by height (the stem sits at y 2 to 3).
+    const ball = new THREE.IcosahedronGeometry(1, 0), stem = new THREE.CylinderGeometry(0.5, 0.5, 1, 3, 1, true).toNonIndexed().translate(0, 2.5, 0);
+    this.unit = new THREE.BufferGeometry();
+    const position = [...ball.getAttribute('position').array, ...stem.getAttribute('position').array];
+    this.unit.setAttribute('position', new THREE.Float32BufferAttribute(position, 3));
+    this.unit.setAttribute('normal', new THREE.Float32BufferAttribute([...ball.getAttribute('position').array, ...stem.getAttribute('normal').array], 3));
+    const keys = meta.archetypes.map((a) => a.key);
+    this.far = shaders.material(shaders.crown, {
+      alphaToCoverage: true,
+      uniforms: { uForm: { value: keys.map((k) => new THREE.Vector4(...SIMPLE[k])) }, uTint: { value: keys.map((k) => new THREE.Vector3(...LOOKS[k].leaf)) } },
+    });
   }
 
-  private record(i: number) {
-    return { species: this.data.getUint16(i * 12 + 8, true), dbh: this.data.getUint8(i * 12 + 10), flags: this.data.getUint8(i * 12 + 11) };
+  private grow(k: Kind, room: number) {
+    if (k.mesh) { this.group.remove(k.mesh); k.mesh.dispose(); }
+    k.room = room;
+    k.shown = new THREE.InstancedBufferAttribute(new Float32Array(room * 2), 2).setUsage(THREE.DynamicDrawUsage);
+    k.geometry = k.geometry.clone();
+    k.geometry.setAttribute('aLight', k.shown);
+    k.mesh = new THREE.InstancedMesh(k.geometry, k.material, room);
+    k.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    k.mesh.frustumCulled = false;
+    k.mesh.renderOrder = 4;
+    k.mesh.layers.set(PLAIN);
+    this.group.add(k.mesh);
   }
 
-  /** Upload only the trees in view. Depends on nothing but the camera, so a frame is the same however it was reached. */
+  add(id: string, data: TreeData, box: THREE.Box3) {
+    const g = new THREE.InstancedBufferGeometry();
+    for (const k of ['position', 'normal']) g.setAttribute(k, this.unit.getAttribute(k));
+    const inst = new THREE.InstancedInterleavedBuffer(data.crown, 8);
+    g.setAttribute('aTree', new THREE.InterleavedBufferAttribute(inst, 4, 0));
+    g.setAttribute('aLook', new THREE.InterleavedBufferAttribute(inst, 4, 4));
+    g.instanceCount = data.count;
+    g.boundingSphere = box.getBoundingSphere(new THREE.Sphere());
+    const far = new THREE.Mesh(g, this.far);
+    far.renderOrder = 4;
+    far.layers.set(PLAIN);
+    this.group.add(far);
+    const kinds = new Uint32Array(this.kinds.length);
+    for (const k of data.kind) kinds[k]++;
+    this.patches.set(id, { data, box, far, kinds });
+  }
+  remove(id: string) {
+    const p = this.patches.get(id);
+    if (!p) return;
+    this.group.remove(p.far);
+    p.far.geometry.dispose();
+    this.patches.delete(id);
+  }
+  show(id: string, on: boolean) { const p = this.patches.get(id); if (p) p.far.visible = on; }
+
+  /** Depends on nothing but the camera and the loaded tiles, so a frame is the same however it was reached. */
   update(camera: THREE.PerspectiveCamera) {
     const view = new THREE.Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
-    const planes = new THREE.Frustum().setFromProjectionMatrix(view).planes;
-    const eye = camera.position;
-    const p = this.place;
-    this.visible = 0;
-    for (const { mesh, matrix, light, shown, ids } of this.kinds) {
-      const target = mesh.instanceMatrix.array as Float32Array;
-      const lit = shown.array as Float32Array;
-      let k = 0;
-      next: for (let j = 0; j < ids.length; j++) {
-        const o = ids[j] * 5;
-        const x = p[o], z = p[o + 2], r = Math.max(p[o + 3], p[o + 4]) * 0.75, y = p[o + 1] + p[o + 3] / 2;
-        if ((x - eye.x) ** 2 + (z - eye.z) ** 2 > FAR * FAR) continue;
-        for (const { normal: q, constant } of planes) if (q.x * x + q.y * y + q.z * z + constant < -r) continue next;
-        for (let c = 0; c < 16; c++) target[k * 16 + c] = matrix[j * 16 + c];
-        lit[k * 2] = light[j * 2];
-        lit[k * 2 + 1] = light[j * 2 + 1];
-        k++;
+    const frustum = new THREE.Frustum().setFromProjectionMatrix(view), eye = camera.position, reach = shaders.shared.uNear.value;
+    const near: Patch[] = [], need = new Uint32Array(this.kinds.length);
+    this.loaded = 0;
+    // Sorted, because tiles arrive in any order and twig cover depends on drawing order.
+    for (const id of [...this.patches.keys()].sort()) {
+      const p = this.patches.get(id)!;
+      if (p.far.visible) this.loaded += p.data.count;
+      const d = p.box.distanceToPoint(eye);
+      if (!p.far.visible || d > reach || !frustum.intersectsBox(p.box)) continue;
+      near.push(p);
+      p.kinds.forEach((n, i) => { need[i] += n; });
+    }
+    this.kinds.forEach((k, i) => { k.count = 0; if (need[i] > k.room) this.grow(k, Math.ceil(need[i] * 1.3)); });
+    for (const { data: { count, place: p, matrix, light, kind } } of near) {
+      next: for (let i = 0; i < count; i++) {
+        const o = i * 5, x = p[o], z = p[o + 2], h = p[o + 3], y = p[o + 1] + h / 2, r = Math.max(h, p[o + 4]) * 0.75;
+        if ((x - eye.x) ** 2 + (p[o + 1] - eye.y) ** 2 + (z - eye.z) ** 2 >= reach * reach) continue;
+        for (const { normal: q, constant } of frustum.planes) if (q.x * x + q.y * y + q.z * z + constant < -r) continue next;
+        const k = this.kinds[kind[i]], to = k.mesh.instanceMatrix.array as Float32Array, lit = k.shown.array as Float32Array, n = k.count++;
+        for (let c = 0; c < 16; c++) to[n * 16 + c] = matrix[i * 16 + c];
+        lit[n * 2] = light[i * 2];
+        lit[n * 2 + 1] = light[i * 2 + 1];
       }
-      mesh.count = k;
-      mesh.visible = k > 0;
-      this.visible += k;
-      for (const [attribute, size] of [[mesh.instanceMatrix, 16], [shown, 2]] as const) {
+    }
+    this.visible = 0;
+    for (const k of this.kinds) {
+      k.mesh.count = k.count;
+      k.mesh.visible = k.count > 0;
+      this.visible += k.count;
+      if (!k.count) continue;
+      for (const [attribute, size] of [[k.mesh.instanceMatrix, 16], [k.shown, 2]] as const) {
         attribute.clearUpdateRanges();
-        attribute.addUpdateRange(0, k * size);
+        attribute.addUpdateRange(0, k.count * size);
         attribute.needsUpdate = true;
       }
     }
   }
 
-  /** Nearest crown under the ray, each treated as an ellipsoid. `pixel` is the size of a pixel at 1 m, so far trees stay easy to hit. */
-  pick(ray: THREE.Ray, pixel: number): TreeInfo | null {
+  /** The tree a pointer means: crowns are ellipsoids, and the one the ray passes through most centrally wins, because bare crowns
+   *  overlap and can be seen through. A crown in leaf hides what is behind it. `pixel` is the size of a pixel at 1 m, so far trees stay easy to hit. */
+  pick(ray: THREE.Ray, pixel: number, reachPixels = 3): TreeInfo | null {
     const { origin: o, direction: d } = ray;
-    const p = this.place;
-    let best = Infinity;
-    let hit = -1;
-    for (let i = 0; i < this.count; i++) {
-      const h = p[i * 5 + 3];
-      const cx = p[i * 5] - o.x, cy = p[i * 5 + 1] + h * 0.55 - o.y, cz = p[i * 5 + 2] - o.z;
-      const along = cx * d.x + cy * d.y + cz * d.z;
-      if (along < 0 || along > FAR || along > best + 40) continue;
-      const slack = along * pixel * 3;
-      const rx = p[i * 5 + 4] / 2 + slack, ry = h * 0.47 + slack;
-      const ax = d.x / rx, ay = d.y / ry, az = d.z / rx, bx = cx / rx, by = cy / ry, bz = cz / rx;
-      const A = ax * ax + ay * ay + az * az, B = ax * bx + ay * by + az * bz, C = bx * bx + by * by + bz * bz - 1;
-      const disc = B * B - A * C;
-      if (disc < 0) continue;
-      const t = (B - Math.sqrt(disc)) / A;
-      if (t > 0 && t < best) { best = t; hit = i; }
+    const hits: { data: TreeData; i: number; t: number; miss: number }[] = [];
+    for (const { data, box, far } of this.patches.values()) {
+      if (!far.visible || box.distanceToPoint(o) > PICK || !ray.intersectsBox(box.clone().expandByScalar(20))) continue;
+      const p = data.place;
+      for (let i = 0; i < data.count; i++) {
+        const h = p[i * 5 + 3];
+        const cx = p[i * 5] - o.x, cy = p[i * 5 + 1] + h * 0.55 - o.y, cz = p[i * 5 + 2] - o.z;
+        const along = cx * d.x + cy * d.y + cz * d.z;
+        if (along < 0 || along > PICK) continue;
+        const slack = along * pixel * reachPixels;
+        const rx = p[i * 5 + 4] / 2 + slack, ry = h * 0.47 + slack;
+        const ax = d.x / rx, ay = d.y / ry, az = d.z / rx, bx = cx / rx, by = cy / ry, bz = cz / rx;
+        const A = ax * ax + ay * ay + az * az, B = ax * bx + ay * by + az * bz, C = bx * bx + by * by + bz * bz - 1;
+        const disc = B * B - A * C;
+        if (disc < 0) continue;
+        const t = (B - Math.sqrt(disc)) / A;
+        if (t > 0) hits.push({ data, i, t, miss: Math.sqrt(Math.max(0, C + 1 - (B * B) / A)) });
+      }
     }
-    if (hit < 0) return null;
-    const { species, dbh, flags } = this.record(hit);
-    const [common, botanical, a] = this.meta.species[species];
+    hits.sort((a, b) => a.t - b.t);
+    let best: (typeof hits)[number] | null = null, least = Infinity;
+    for (const h of hits) {
+      const score = h.miss + h.t / 1000;
+      if (score < least) { least = score; best = h; }
+      if (h.miss < 0.85 && this.meta.archetypes[h.data.kind[h.i]].leaf === 'evergreen') break;
+    }
+    return best && this.info(best.data, best.i, best.t);
+  }
+  private info(t: TreeData, i: number, distance: number): TreeInfo {
+    const [common, botanical, a] = this.meta.species[t.species[i]], p = t.place;
     return {
-      common, botanical, dbh: this.meta.dbh[dbh][0], recorded: !!(flags & 1), archetype: this.meta.archetypes[a], distance: best,
-      position: V(p[hit * 5], p[hit * 5 + 1] + p[hit * 5 + 3], p[hit * 5 + 2]),
+      common, botanical, dbh: this.meta.dbh[t.dbh[i]][0], recorded: !!(t.flags[i] & 1), height: p[i * 5 + 3], archetype: this.meta.archetypes[a], distance,
+      position: V(p[i * 5], p[i * 5 + 1] + p[i * 5 + 3], p[i * 5 + 2]),
     };
+  }
+  /** Loaded trees around a ground point, nearest first. */
+  around(x: number, z: number, radius: number): TreeInfo[] {
+    const out: TreeInfo[] = [];
+    for (const { data, box } of this.patches.values()) {
+      if (box.distanceToPoint(V(x, 0, z)) > radius) continue;
+      for (let i = 0; i < data.count; i++) {
+        const d = Math.hypot(data.place[i * 5] - x, data.place[i * 5 + 2] - z);
+        if (d < radius) out.push(this.info(data, i, d));
+      }
+    }
+    return out.sort((a, b) => a.distance - b.distance);
   }
 
   /** Side view of an archetype's own geometry, for the legend. */
   portrait(a: number, size: number): HTMLCanvasElement {
-    const { info, mesh } = this.kinds[a];
+    const { info, geometry } = this.kinds[a];
     const look = LOOKS[info.key];
     const h = info.hMax, w = info.wMax, s = (size - 2) / Math.max(h, w);
     const c = Object.assign(document.createElement('canvas'), { width: size, height: size });
     const g = c.getContext('2d')!;
-    const pos = mesh.geometry.getAttribute('position'), part = mesh.geometry.getAttribute('aPart'), index = mesh.geometry.index!;
+    const pos = geometry.getAttribute('position'), part = geometry.getAttribute('aPart'), index = geometry.index!;
     for (const pass of [TWIG, BARK, LEAF]) {
       const rgb = (pass === BARK ? look.bark : look.leaf).map((x) => Math.round(255 * Math.min(1, x * 3.4) ** 0.6));
       g.fillStyle = `rgb(${rgb.join(' ')} / ${pass === TWIG ? 0.22 : 1})`;

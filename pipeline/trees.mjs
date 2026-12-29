@@ -1,26 +1,25 @@
-// City of Sacramento "City Maintained Trees" -> public/data/trees.json + trees.bin.
+// City of Sacramento layers -> public/data: tree tiles, tree index, coarse canopy, city limits, neighborhoods, tile manifest.
 // Node only, no packages: `npm run data` runs it after the Python pipeline, and `npm run build` runs it with
-// --if-missing, because the tree files are not in Git and a fresh clone (or Vercel) has to make them.
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+// --if-missing, because City data is not in Git and a fresh clone (or Vercel) has to make these files.
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { gzipSync } from 'node:zlib';
 
-const LAYER = 'https://services5.arcgis.com/54falWtcpty3V47Z/arcgis/rest/services/City_Maintained_Trees/FeatureServer/0';
-const RAW = 'data/raw/trees', OUT = 'public/data', PAGE = 2000;
+const CITY = 'https://services5.arcgis.com/54falWtcpty3V47Z/arcgis/rest/services';
+const LAYER = `${CITY}/City_Maintained_Trees/FeatureServer/0`;
+const RAW = 'data/raw/trees', OUT = 'public/data', TILES = `${OUT}/tiles`, PAGE = 2000;
+const MADE = ['trees.json', 'canopy.bin', 'city.json', 'tiles/manifest.json'];
 const FIELDS = ['ASSET_ID', 'GISOBJID', 'SPECIES', 'BOTANICAL', 'CULTIVAR', 'DBH', 'STEMS', 'PLANTTYPE', 'GROWSPACE', 'LANDUSE', 'CONDUCTOR', 'HDSCAPE'];
 const read = (f) => JSON.parse(readFileSync(f, 'utf8'));
 const pct = (n, d) => Math.round((10000 * n) / d) / 100;
 const die = (m) => { console.error(m); process.exit(1); };
 
-if (process.argv.includes('--if-missing') && existsSync(`${OUT}/trees.json`) && existsSync(`${OUT}/trees.bin`)) process.exit(0);
-
-const { study_area_wgs84: AOI, origin_utm: ORIGIN } = read(`${OUT}/stats.json`);
-// Same box as CONTEXT in config.py: the extent rivers and main roads are drawn for. Past it there is only fogged ground.
-const EXTENT = [-121.600, 38.500, -121.380, 38.660];
+if (process.argv.includes('--if-missing') && MADE.every((f) => existsSync(`${OUT}/${f}`))) process.exit(0);
 const MAP = read('pipeline/species_archetypes.json');
 
-async function call(path, params) {
+async function call(url, params) {
   for (let k = 0; ; k++) {
     try {
-      const r = await fetch(LAYER + path, { method: 'POST', body: new URLSearchParams({ f: 'json', ...params }), signal: AbortSignal.timeout(90000) });
+      const r = await fetch(url, { method: 'POST', body: new URLSearchParams({ f: 'json', ...params }), signal: AbortSignal.timeout(90000) });
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       const d = await r.json();
       if (d.error) throw new Error(JSON.stringify(d.error));
@@ -32,31 +31,42 @@ async function call(path, params) {
     }
   }
 }
-const within = (b) => ({ where: '1=1', geometry: b.join(','), geometryType: 'esriGeometryEnvelope', inSR: '4326', spatialRel: 'esriSpatialRelIntersects' });
+
+/** Same files and same query as pipeline/fetch.py, so either side can make them. */
+async function cityLayer(name, layer, where) {
+  const file = `data/raw/${name}.json`;
+  if (!existsSync(file)) {
+    const d = await call(`${CITY}/${layer}/FeatureServer/0/query`, { where, outFields: '*', outSR: '32610' });
+    if (d.exceededTransferLimit || !d.features?.length) throw new Error(`${layer}: incomplete response`);
+    mkdirSync('data/raw', { recursive: true });
+    writeFileSync(file, JSON.stringify({ ...d, fetched: new Date().toISOString() }));
+  }
+  return read(file);
+}
 
 async function download() {
-  const layer = await call('', {});
+  const layer = await call(LAYER, {});
   const names = new Set(layer.fields.map((f) => f.name));
   const missing = FIELDS.filter((f) => !names.has(f));
   if (missing.length) throw new Error(`the City layer no longer has: ${missing.join(', ')}`);
-  const [{ count }, { count: aoi }] = await Promise.all([EXTENT, AOI].map((b) => call('/query', { ...within(b), returnCountOnly: 'true' })));
+  const { count } = await call(`${LAYER}/query`, { where: '1=1', returnCountOnly: 'true' });
   const tmp = `${RAW}.part`;
   rmSync(tmp, { recursive: true, force: true });
   mkdirSync(tmp, { recursive: true });
   const offsets = Array.from({ length: Math.ceil(count / PAGE) }, (_, i) => i * PAGE);
   const files = offsets.map((o) => `page-${String(o).padStart(6, '0')}.json`);
   let next = 0;
-  await Promise.all(Array.from({ length: 5 }, async () => {
+  await Promise.all(Array.from({ length: 6 }, async () => {
     while (next < offsets.length) {
       const i = next++;
-      const d = await call('/query', { ...within(EXTENT), outFields: FIELDS.join(','), outSR: '32610', orderByFields: 'ASSET_ID',
+      const d = await call(`${LAYER}/query`, { where: '1=1', outFields: FIELDS.join(','), outSR: '32610', orderByFields: 'ASSET_ID',
         resultOffset: String(offsets[i]), resultRecordCount: String(PAGE), returnGeometry: 'true' });
       writeFileSync(`${tmp}/${files[i]}`, JSON.stringify(d));
     }
   }));
   // Written last, so an interrupted download is never mistaken for a full one.
   writeFileSync(`${tmp}/manifest.json`, JSON.stringify({
-    fetched: new Date().toISOString(), layerEdited: new Date(layer.editingInfo.dataLastEditDate).toISOString(), extent: EXTENT, count, aoi, files,
+    fetched: new Date().toISOString(), layerEdited: new Date(layer.editingInfo.dataLastEditDate).toISOString(), scope: 'whole layer', count, files,
   }));
   rmSync(RAW, { recursive: true, force: true });
   renameSync(tmp, RAW);
@@ -120,27 +130,48 @@ function dbhClass(s) {
 
 // ---------------------------------------------------------------- run
 
-if (process.argv.includes('--refresh') || !existsSync(`${RAW}/manifest.json`)) {
+const refresh = process.argv.includes('--refresh');
+if (refresh || !existsSync(`${RAW}/manifest.json`) || read(`${RAW}/manifest.json`).scope !== 'whole layer') {
   console.log('Downloading City Maintained Trees');
   await download().catch((e) => die(`City tree download failed: ${e.message}`));
 } else console.log('City Maintained Trees: cached');
+if (process.argv.includes('--fetch-only')) process.exit(0);
+
+const [limits, hoods] = await Promise.all([cityLayer('city_boundary', 'City_Boundary', "DISTRICT='CITY OF SACRAMENTO'"),
+  cityLayer('city_neighborhoods', 'Neighborhoods', '1=1')]).catch((e) => die(`City layer download failed: ${e.message}`));
+if (limits.features.length !== 1) die(`expected one City of Sacramento polygon, found ${limits.features.length}`);
+const built = read(`${OUT}/stats.json`), ORIGIN = built.origin_utm;
+const index0 = read(`${TILES}/index.json`), SIZE = index0.size;
+
+/** Even-odd test over flat [x, y, x, y, ...] rings, which also takes care of holes. */
+const inRing = (x, y, r) => {
+  let c = false;
+  for (let i = 0, j = r.length - 2; i < r.length; j = i, i += 2)
+    if (r[i + 1] > y !== r[j + 1] > y && x < ((r[j] - r[i]) * (y - r[i + 1])) / (r[j + 1] - r[i + 1]) + r[i]) c = !c;
+  return c;
+};
+const local = (ring) => ring.slice(0, -1).flatMap(([x, y]) => [x - ORIGIN[0], y - ORIGIN[1]]);
+const cityRings = limits.features[0].geometry.rings.map(local);
+const inCity = (x, y) => cityRings.filter((r) => inRing(x, y, r)).length % 2 === 1;
 
 const man = read(`${RAW}/manifest.json`);
 const features = man.files.flatMap((f) => read(`${RAW}/${f}`).features);
 const assets = new Set(features.map((f) => f.attributes.ASSET_ID));
 if (features.length !== man.count) die(`City trees: downloaded ${features.length}, service counted ${man.count}`);
+if (assets.size !== man.count) die(`City trees: ${assets.size} unique ASSET_IDs, service counted ${man.count}`);
 
-const excluded = { 'vacant site': 0, 'unplantable site': 0, stump: 0, 'dead tree': 0, 'no geometry': 0, 'repeated ASSET_ID': 0, 'repeated GISOBJID': 0 };
+const excluded = { 'vacant site': 0, 'unplantable site': 0, stump: 0, 'dead tree': 0, 'no geometry': 0, 'repeated ASSET_ID': 0, 'repeated GISOBJID': 0, 'outside city limits': 0 };
 const seenAsset = new Set(), seenGis = new Set(), kept = [];
 for (const { attributes: a, geometry: g } of features) {
   const text = `${a.SPECIES} ${a.BOTANICAL} ${a.PLANTTYPE}`.toLowerCase();
   const site = Object.entries(MAP.not_a_tree).find(([w]) => text.includes(w))?.[1];
-  const why = site ?? (!g || !Number.isFinite(g.x) || !Number.isFinite(g.y) ? 'no geometry' : seenAsset.has(a.ASSET_ID) ? 'repeated ASSET_ID'
-    : a.GISOBJID != null && seenGis.has(a.GISOBJID) ? 'repeated GISOBJID' : null);
+  const x = g ? g.x - ORIGIN[0] : NaN, y = g ? g.y - ORIGIN[1] : NaN;
+  const why = site ?? (!Number.isFinite(x) || !Number.isFinite(y) ? 'no geometry' : seenAsset.has(a.ASSET_ID) ? 'repeated ASSET_ID'
+    : a.GISOBJID != null && seenGis.has(a.GISOBJID) ? 'repeated GISOBJID' : !inCity(x, y) ? 'outside city limits' : null);
   if (why) { excluded[why]++; continue; }
   seenAsset.add(a.ASSET_ID);
   seenGis.add(a.GISOBJID);
-  kept.push({ a, x: g.x - ORIGIN[0], y: g.y - ORIGIN[1] });
+  kept.push({ a, x, y });
 }
 const dropped = Object.values(excluded).reduce((s, n) => s + n, 0);
 if (kept.length + dropped !== features.length) die('City trees: kept and excluded do not add up');
@@ -155,13 +186,8 @@ const usual = Object.fromEntries(keys.map((k) => {
 for (const t of kept) if (!t.recorded) t.dbh = usual[t.sp.to];
 
 // A few riverbank points fall inside the simplified water outline; those stand at water level, not in mid-air.
-const inRing = (x, y, r) => {
-  let c = false;
-  for (let i = 0, j = r.length - 2; i < r.length; j = i, i += 2)
-    if (r[i + 1] > y !== r[j + 1] > y && x < ((r[j] - r[i]) * (y - r[i + 1])) / (r[j + 1] - r[i + 1]) + r[i]) c = !c;
-  return c;
-};
-const water = read(`${OUT}/base.json`).water.map((rings) => {
+const water = read(`${OUT}/base.json`).water.map((delta) => {
+  const rings = delta.map((r) => { const o = r.slice(); for (let i = 2; i < o.length; i++) o[i] += o[i - 2]; return o; });
   const xs = rings[0].filter((_, i) => i % 2 === 0), ys = rings[0].filter((_, i) => i % 2);
   return { rings, box: [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)] };
 });
@@ -192,54 +218,104 @@ const summary = (list) => {
     generic_pct: pct(by.generic ?? 0, list.length), top_species: topOf(list, 10),
   };
 };
-// Kept in scene metres; the study area is a lat/lon box, so test it in the projected frame it was built from.
-const { AOI_RING } = (() => {
-  const f = 1 / 298.257223563, n = f / (2 - f), r = Math.PI / 180, e = (2 * Math.sqrt(n)) / (1 + n);
-  const A = (6378137 / (1 + n)) * (1 + n ** 2 / 4 + n ** 4 / 64), c = [n / 2 - (2 / 3) * n ** 2, (13 / 48) * n ** 2];
-  const utm = (lon, lat) => {
-    const s = Math.sin(lat * r), l = (lon + 123) * r, t = Math.sinh(Math.atanh(s) - e * Math.atanh(e * s));
-    const xi = Math.atan2(t, Math.cos(l)), eta = Math.atanh(Math.sin(l) / Math.sqrt(1 + t * t));
-    let E = eta, N = xi;
-    c.forEach((k, i) => { const j = 2 * (i + 1); E += k * Math.cos(j * xi) * Math.sinh(j * eta); N += k * Math.sin(j * xi) * Math.cosh(j * eta); });
-    return [500000 + 0.9996 * A * E - ORIGIN[0], 0.9996 * A * N - ORIGIN[1]];
-  };
-  const [w, s, e2, n2] = AOI;
-  return { AOI_RING: [[w, s], [e2, s], [e2, n2], [w, n2]].flatMap(([x, y]) => utm(x, y)) };
-})();
-const inAoi = kept.filter((t) => inRing(t.x, t.y, AOI_RING));
-
 const stats = {
-  service_count: man.count, downloaded: features.length, unique_asset_ids: assets.size, study_area_service_count: man.aoi,
+  source: 'City of Sacramento, City Maintained Trees', layer: LAYER, fetched: man.fetched, layer_edited: man.layerEdited,
+  service_count: man.count, downloaded: features.length, unique_asset_ids: assets.size, drawn: kept.length,
   excluded, excluded_total: dropped, at_water_level: kept.filter((t) => t.wet).length,
   names: tally(kept, (t) => t.sp.how), dbh_default_class: Object.fromEntries(keys.map((k) => [k, MAP.dbh_inches.classes[usual[k]][0]])),
-  unmapped: topOf(kept.filter((t) => t.sp.to === 'generic'), 10), all: summary(kept), study_area: summary(inAoi),
+  unmapped: topOf(kept.filter((t) => t.sp.to === 'generic'), 10), all: summary(kept),
 };
 
-// 12 bytes a tree: x, y in decimetres (int32), species (uint16), DBH class (uint8), flags (uint8: 1 = DBH recorded, 2 = water level).
-const bin = Buffer.alloc(kept.length * 12);
-kept.forEach((t, i) => {
-  bin.writeInt32LE(Math.round(t.x * 10), i * 12);
-  bin.writeInt32LE(Math.round(t.y * 10), i * 12 + 4);
-  bin.writeUInt16LE(index.get(t.id), i * 12 + 8);
-  bin.writeUInt8(t.dbh, i * 12 + 10);
-  bin.writeUInt8((t.recorded ? 1 : 0) | (t.wet ? 2 : 0), i * 12 + 11);
+// ---------------------------------------------------------------- tiles
+
+// 8 bytes a tree: x, y in decimetres from the tile centre (int16), species (uint16), DBH class (uint8), flags (uint8: 1 = DBH recorded, 2 = water level).
+for (const f of readdirSync(TILES)) if (f.endsWith('.trees.bin')) rmSync(`${TILES}/${f}`);
+const tiles = new Map(Object.entries(index0.tiles).map(([id, t]) => [id, { ...t, trees: 0, treeBytes: 0 }]));
+const byTile = new Map(), cells = new Map(), CELL = 75;
+for (const t of kept) {
+  const id = `${Math.floor(t.x / SIZE)}_${Math.floor(t.y / SIZE)}`;
+  (byTile.get(id) ?? byTile.set(id, []).get(id)).push(t);
+  const c = `${Math.floor(t.x / CELL)},${Math.floor(t.y / CELL)}`, v = cells.get(c) ?? cells.set(c, [0, 0]).get(c);
+  v[0]++; v[1] += leaf(t) === 'evergreen' ? 1 : 0;
+}
+for (const [id, list] of byTile) {
+  const [cx, cy] = id.split('_').map((k) => (Number(k) + 0.5) * SIZE), bin = Buffer.alloc(list.length * 8);
+  list.forEach((t, i) => {
+    bin.writeInt16LE(Math.round((t.x - cx) * 10), i * 8);
+    bin.writeInt16LE(Math.round((t.y - cy) * 10), i * 8 + 2);
+    bin.writeUInt16LE(index.get(t.id), i * 8 + 4);
+    bin.writeUInt8(t.dbh, i * 8 + 6);
+    bin.writeUInt8((t.recorded ? 1 : 0) | (t.wet ? 2 : 0), i * 8 + 7);
+  });
+  writeFileSync(`${TILES}/${id}.trees.bin`, bin);
+  tiles.set(id, { buildings: 0, lo: 0, full: 0, top: 0, ...tiles.get(id), trees: list.length, treeBytes: bin.length });
+}
+// Coarse canopy for the overview, 6 bytes a cell: column, row (int16), trees, evergreens (uint8).
+const canopy = Buffer.alloc(cells.size * 6);
+[...cells].forEach(([k, [n, e]], i) => {
+  const [c, r] = k.split(',').map(Number);
+  canopy.writeInt16LE(c, i * 6); canopy.writeInt16LE(r, i * 6 + 2); canopy.writeUInt8(Math.min(255, n), i * 6 + 4); canopy.writeUInt8(Math.min(255, e), i * 6 + 5);
 });
-writeFileSync(`${OUT}/trees.bin`, bin);
+writeFileSync(`${OUT}/canopy.bin`, canopy);
 writeFileSync(`${OUT}/trees.json`, JSON.stringify({
-  source: 'City of Sacramento, City Maintained Trees', layer: LAYER, fetched: man.fetched, layer_edited: man.layerEdited, extent_wgs84: EXTENT,
-  count: kept.length, dbh: MAP.dbh_inches.classes, archetypes: keys.map((k) => ({ key: k, ...MAP.archetypes[k], count: stats.all.by_archetype[k] })),
-  species: species.map(([, s]) => [s.common, s.botanical, keys.indexOf(s.to), s.h, s.w, s.n]), stats,
+  count: kept.length, fetched: man.fetched, dbh: MAP.dbh_inches.classes, cell: CELL, archetypes: keys.map((k) => ({ key: k, ...MAP.archetypes[k], count: stats.all.by_archetype[k] })),
+  species: species.map(([, s]) => [s.common, s.botanical, keys.indexOf(s.to), s.h, s.w, s.n]),
 }));
 
+/** Signed area and centroid of a flat ring. */
+const centroid = (r) => {
+  let a = 0, x = 0, y = 0;
+  for (let i = 0, j = r.length - 2; i < r.length; j = i, i += 2) { const k = r[j] * r[i + 1] - r[i] * r[j + 1]; a += k; x += (r[j] + r[i]) * k; y += (r[j + 1] + r[i + 1]) * k; }
+  return [x / (3 * a), y / (3 * a), Math.abs(a / 2)];
+};
+const areas = cityRings.map((r) => centroid(r)[2]);
+const cityArea = cityRings.reduce((s, r, i) => s + (cityRings.some((q, j) => j !== i && inRing(r[0], r[1], q)) ? -1 : 1) * areas[i], 0);
+const places = hoods.features.map((f) => {
+  const rings = f.geometry.rings.map(local).sort((p, q) => centroid(q)[2] - centroid(p)[2]);
+  const [x, y] = centroid(rings[0]), xs = rings[0].filter((_, i) => i % 2 === 0), ys = rings[0].filter((_, i) => i % 2);
+  return [f.attributes.NAME, Math.round(x), Math.round(y), Math.round(Math.hypot(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys)) / 2)];
+}).sort((a, b) => a[0].localeCompare(b[0]));
+writeFileSync(`${OUT}/city.json`, JSON.stringify({ limits: cityRings.map((r) => r.map((v) => Math.round(v * 10))), neighborhoods: places }));
+
+const list = [...tiles].sort((a, b) => a[0].localeCompare(b[0], 'en', { numeric: true })).map(([id, t]) => {
+  const [x, y] = id.split('_').map((k) => Number(k) * SIZE);
+  return { id, bounds: [x, y, x + SIZE, y + SIZE], buildings: t.buildings, trees: t.trees, top: t.top, bytes: { lo: t.lo, full: t.full, trees: t.treeBytes } };
+});
+writeFileSync(`${TILES}/manifest.json`, JSON.stringify({ size: SIZE, origin_utm: ORIGIN, tiles: list }));
+
+const spread = (v) => { v.sort((a, b) => a - b); return { min: v[0], median: v[v.length >> 1], max: v.at(-1) }; };
+const bytes = (f) => { const b = readFileSync(`${OUT}/${f}`); return { bytes: b.length, gzip: gzipSync(b).length }; };
+const { trees: _t, tiles: _i, lod0: _l, payload: _p, ...rest } = built;
+const out = { ...rest, trees: stats,
+  city_limits: { layer: `${CITY}/City_Boundary/FeatureServer/0`, name: 'GIS.CITIES_SAC_COUNTY', where: "DISTRICT = 'CITY OF SACRAMENTO'", features: limits.features.length,
+    fetched: limits.fetched, rings: cityRings.length, shape_area_sq_mi: Math.round((limits.features[0].attributes.Shape__Area / 27878400) * 100) / 100, utm_area_sq_mi: Math.round((cityArea / 2589988.11) * 100) / 100 },
+  neighborhoods: { layer: `${CITY}/Neighborhoods/FeatureServer/0`, count: places.length, fetched: hoods.fetched },
+  tiles: { size_m: SIZE, count: list.length, with_buildings: list.filter((t) => t.buildings).length, with_trees: list.filter((t) => t.trees).length,
+    files: list.reduce((s, t) => s + Object.values(t.bytes).filter(Boolean).length, 0), bytes: spread(list.map((t) => t.bytes.lo + t.bytes.full + t.bytes.trees)),
+    total_bytes: list.reduce((s, t) => s + t.bytes.lo + t.bytes.full + t.bytes.trees, 0) } };
+const LOD0 = ['base.json', 'massing.bin', 'lights.bin', 'canopy.bin', 'city.json', 'trees.json', 'transit.json', 'transit.bin', 'tiles/manifest.json'];
+out.lod0 = { files: Object.fromEntries(LOD0.map((f) => [f, bytes(f)])) };
+out.lod0.bytes = LOD0.reduce((s, f) => s + out.lod0.files[f].bytes, 0);
+out.lod0.gzip_bytes = LOD0.reduce((s, f) => s + out.lod0.files[f].gzip, 0);
+out.payload = { total_bytes: out.lod0.bytes + out.tiles.total_bytes, note: 'overview files plus every tile, without stats.json' };
+for (const t of list) for (const [k, n] of Object.entries(t.bytes)) if (n && statSync(`${TILES}/${t.id}.${k}.bin`).size !== n) die(`${t.id}.${k}.bin: size differs from the manifest`);
+if (list.reduce((s, t) => s + t.trees, 0) !== kept.length || list.reduce((s, t) => s + t.buildings, 0) !== built.buildings.drawn) die('tile counts do not add up');
+writeFileSync(`${OUT}/stats.json`, JSON.stringify(out, null, 2));
+
 const N = (n) => n.toLocaleString('en-US').padStart(8);
-console.log(`\nCity trees (fetched ${man.fetched}, layer last edited ${man.layerEdited})`);
-console.log(`  service count ${N(man.count)} | downloaded ${N(features.length)} | unique ASSET_ID ${N(assets.size)} | duplicate ASSET_ID ${features.length - assets.size}`);
+console.log(`\nCity limits: ${out.city_limits.shape_area_sq_mi} sq mi, ${cityRings.length} rings. Neighborhoods: ${places.length}`);
+console.log(`City trees (fetched ${man.fetched}, layer last edited ${man.layerEdited})`);
+console.log(`  service count ${N(man.count)} | downloaded ${N(features.length)} | unique ASSET_ID ${N(assets.size)}`);
 for (const [k, n] of Object.entries(excluded)) console.log(`  excluded, ${k.padEnd(20)}${N(n)}`);
 console.log(`  drawn ${N(kept.length)}  (${N(kept.length)} + ${dropped} excluded = ${features.length}); at water level: ${stats.at_water_level}`);
-for (const [name, s] of [['whole extent', stats.all], ['study area', stats.study_area]]) {
-  console.log(`\n  ${name}: ${s.trees} trees, ${s.deciduous_pct}% deciduous, ${s.generic_pct}% generic fallback, ${s.dbh_default_pct}% default DBH (${s.dbh_default})`);
+{
+  const s = stats.all;
+  console.log(`  ${s.deciduous_pct}% deciduous, ${s.generic_pct}% generic fallback, ${s.dbh_default_pct}% default DBH (${s.dbh_default})`);
   for (const k of keys) console.log(`    ${k.padEnd(18)}${N(s.by_archetype[k])}  ${pct(s.by_archetype[k], s.trees).toFixed(2)}%`);
   s.top_species.forEach((t, i) => console.log(`    ${String(i + 1).padStart(2)}. ${t.name} (${t.common}) ${t.count}`));
 }
-console.log('\n  names:', stats.names, '\n  default DBH class:', stats.dbh_default_class);
+console.log('  names:', stats.names, '\n  default DBH class:', stats.dbh_default_class);
 console.log('  unmapped:', stats.unmapped.map((t) => `${t.name} ${t.count}`).join(', '));
+const mb = (n) => `${(n / 1e6).toFixed(2)} MB`;
+console.log(`Tiles: ${out.tiles.count} (${SIZE} m), min ${out.tiles.bytes.min} B, median ${out.tiles.bytes.median} B, max ${out.tiles.bytes.max} B, all ${mb(out.tiles.total_bytes)}`);
+console.log(`Overview: ${mb(out.lod0.bytes)} (${mb(out.lod0.gzip_bytes)} gzipped). Everything: ${mb(out.payload.total_bytes)}`);

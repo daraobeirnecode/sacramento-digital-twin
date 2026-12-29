@@ -2,35 +2,51 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <title>Sacramento at Blue Hour</title>
   <link rel="icon" href="data:," />
 </head>
 <body>
   <main id="stage">
-    <canvas id="view" aria-label="3D view of central Sacramento at blue hour"></canvas>
+    <canvas id="view" tabindex="0" aria-label="3D view of the City of Sacramento at blue hour. Arrow keys or W A S D move, plus and minus zoom, Q and E turn, R and F tilt, N faces north, H shows the whole city, slash searches."></canvas>
     <div id="labels" aria-hidden="true"></div>
     <header id="head">
       <h1>SACRAMENTO</h1>
       <p id="subtitle"></p>
       <p id="clock"></p>
     </header>
+    <form id="search" role="search" autocomplete="off">
+      <input id="search-input" type="search" enterkeyhint="search" placeholder="Neighborhood or address" aria-label="Search a neighborhood, landmark or street address" role="combobox" aria-expanded="false" aria-controls="search-list" aria-autocomplete="list" />
+      <ul id="search-list" role="listbox" aria-label="Places" hidden></ul>
+      <p id="search-status" role="status" hidden></p>
+    </form>
+    <div id="hud" role="group" aria-label="Map navigation">
+      <button id="compass" type="button" aria-label="Face north" title="Face north (N)">
+        <svg viewBox="0 0 24 24" width="28" height="28" aria-hidden="true"><path d="M12 2 16 12H8z" fill="#ffb35c" /><path d="M12 22 8 12h8z" fill="#8ea3d6" /></svg>
+      </button>
+      <button id="home" type="button" aria-label="Show the whole city" title="Whole city (H)">
+        <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M4 11.5 12 4.5l8 7M6.5 10v9.5h11V10" /></svg>
+      </button>
+      <button id="zoom-in" type="button" aria-label="Zoom in" title="Zoom in (+)"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14" /></svg></button>
+      <button id="zoom-out" type="button" aria-label="Zoom out" title="Zoom out (-)"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" stroke="currentColor" stroke-width="2"><path d="M5 12h14" /></svg></button>
+    </div>
     <footer id="foot">
       <p id="legend"><span class="rail">Light rail</span><span class="bus">Bus</span></p>
-      <p>Data: OpenStreetMap contributors, Overture Maps, SacRT GTFS<br />City of Sacramento (City Maintained Trees, data.cityofsacramento.org)</p>
+      <p>Data: OpenStreetMap contributors, Overture Maps, SacRT GTFS<span class="sep">, </span><br />City of Sacramento (City Maintained Trees, data.cityofsacramento.org)</p>
     </footer>
-    <details id="trees" open>
+    <details id="trees">
       <summary id="tree-total">City trees</summary>
       <div id="tree-list"></div>
-      <p>Point at or click a tree for its species. Source: City of Sacramento, City Maintained Trees, data.cityofsacramento.org</p>
+      <p>Point at, click or tap a tree for its species. Source: City of Sacramento, City Maintained Trees, data.cityofsacramento.org</p>
     </details>
+    <div id="tree-ring" aria-hidden="true" hidden></div>
     <div id="tree-info" role="status" hidden></div>
   </main>
-  <nav id="controls">
+  <nav id="controls" aria-label="Time and mode">
     <button id="play" type="button">Pause</button>
     <input id="scrub" type="range" min="0" max="20" step="0.01" value="0" aria-label="Time" />
     <output id="time"></output>
-    <button id="mode" type="button">Explore</button>
+    <button id="mode" type="button">Film</button>
   </nav>
   <script type="module" src="/src/main.ts"></script>
 </body>

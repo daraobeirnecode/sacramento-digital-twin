@@ -8,7 +8,7 @@ import { open } from './browser.mjs';
 const FPS = 30, DIR = 'output/frames', OUT = 'output/sacramento-blue-hour.mp4';
 const PAGES = Number(process.env.RENDER_PAGES ?? 4);
 const started = Date.now();
-await build({ logLevel: 'error' });
+if (!process.argv.includes('--no-build')) await build({ logLevel: 'error' });
 rmSync(DIR, { recursive: true, force: true });
 mkdirSync(DIR, { recursive: true });
 

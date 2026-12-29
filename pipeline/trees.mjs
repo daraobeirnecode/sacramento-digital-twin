@@ -1,69 +1,31 @@
 // City of Sacramento layers -> public/data: tree tiles, tree index, coarse canopy, city limits, neighborhoods, tile manifest.
 // Node only, no packages: `npm run data` runs it after the Python pipeline, and `npm run build` runs it with
 // --if-missing, because City data is not in Git and a fresh clone (or Vercel) has to make these files.
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { gzipSync } from 'node:zlib';
+import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { call, CITY, cityLayer, cityLimits, die, inRing, mb, N, needFields, OUT, pct, pool, read, TILES, totals } from './city.mjs';
 
-const CITY = 'https://services5.arcgis.com/54falWtcpty3V47Z/arcgis/rest/services';
 const LAYER = `${CITY}/City_Maintained_Trees/FeatureServer/0`;
-const RAW = 'data/raw/trees', OUT = 'public/data', TILES = `${OUT}/tiles`, PAGE = 2000;
+const RAW = 'data/raw/trees', PAGE = 2000;
 const MADE = ['trees.json', 'canopy.bin', 'city.json', 'tiles/manifest.json'];
 const FIELDS = ['ASSET_ID', 'GISOBJID', 'SPECIES', 'BOTANICAL', 'CULTIVAR', 'DBH', 'STEMS', 'PLANTTYPE', 'GROWSPACE', 'LANDUSE', 'CONDUCTOR', 'HDSCAPE'];
-const read = (f) => JSON.parse(readFileSync(f, 'utf8'));
-const pct = (n, d) => Math.round((10000 * n) / d) / 100;
-const die = (m) => { console.error(m); process.exit(1); };
 
 if (process.argv.includes('--if-missing') && MADE.every((f) => existsSync(`${OUT}/${f}`))) process.exit(0);
 const MAP = read('pipeline/species_archetypes.json');
 
-async function call(url, params) {
-  for (let k = 0; ; k++) {
-    try {
-      const r = await fetch(url, { method: 'POST', body: new URLSearchParams({ f: 'json', ...params }), signal: AbortSignal.timeout(90000) });
-      if (!r.ok) throw new Error(`HTTP ${r.status}`);
-      const d = await r.json();
-      if (d.error) throw new Error(JSON.stringify(d.error));
-      return d;
-    } catch (e) {
-      if (k === 4) throw e;
-      console.log(`  retry after: ${e.message}`);
-      await new Promise((ok) => setTimeout(ok, 2000 * (k + 1)));
-    }
-  }
-}
-
-/** Same files and same query as pipeline/fetch.py, so either side can make them. */
-async function cityLayer(name, layer, where) {
-  const file = `data/raw/${name}.json`;
-  if (!existsSync(file)) {
-    const d = await call(`${CITY}/${layer}/FeatureServer/0/query`, { where, outFields: '*', outSR: '32610' });
-    if (d.exceededTransferLimit || !d.features?.length) throw new Error(`${layer}: incomplete response`);
-    mkdirSync('data/raw', { recursive: true });
-    writeFileSync(file, JSON.stringify({ ...d, fetched: new Date().toISOString() }));
-  }
-  return read(file);
-}
-
 async function download() {
   const layer = await call(LAYER, {});
-  const names = new Set(layer.fields.map((f) => f.name));
-  const missing = FIELDS.filter((f) => !names.has(f));
-  if (missing.length) throw new Error(`the City layer no longer has: ${missing.join(', ')}`);
+  needFields(layer, FIELDS);
   const { count } = await call(`${LAYER}/query`, { where: '1=1', returnCountOnly: 'true' });
   const tmp = `${RAW}.part`;
   rmSync(tmp, { recursive: true, force: true });
   mkdirSync(tmp, { recursive: true });
   const offsets = Array.from({ length: Math.ceil(count / PAGE) }, (_, i) => i * PAGE);
   const files = offsets.map((o) => `page-${String(o).padStart(6, '0')}.json`);
-  let next = 0;
-  await Promise.all(Array.from({ length: 6 }, async () => {
-    while (next < offsets.length) {
-      const i = next++;
-      const d = await call(`${LAYER}/query`, { where: '1=1', outFields: FIELDS.join(','), outSR: '32610', orderByFields: 'ASSET_ID',
-        resultOffset: String(offsets[i]), resultRecordCount: String(PAGE), returnGeometry: 'true' });
-      writeFileSync(`${tmp}/${files[i]}`, JSON.stringify(d));
-    }
-  }));
+  await pool(offsets, 6, async (o, i) => {
+    const d = await call(`${LAYER}/query`, { where: '1=1', outFields: FIELDS.join(','), outSR: '32610', orderByFields: 'ASSET_ID',
+      resultOffset: String(o), resultRecordCount: String(PAGE), returnGeometry: 'true' });
+    writeFileSync(`${tmp}/${files[i]}`, JSON.stringify(d));
+  });
   // Written last, so an interrupted download is never mistaken for a full one.
   writeFileSync(`${tmp}/manifest.json`, JSON.stringify({
     fetched: new Date().toISOString(), layerEdited: new Date(layer.editingInfo.dataLastEditDate).toISOString(), scope: 'whole layer', count, files,
@@ -137,22 +99,10 @@ if (refresh || !existsSync(`${RAW}/manifest.json`) || read(`${RAW}/manifest.json
 } else console.log('City Maintained Trees: cached');
 if (process.argv.includes('--fetch-only')) process.exit(0);
 
-const [limits, hoods] = await Promise.all([cityLayer('city_boundary', 'City_Boundary', "DISTRICT='CITY OF SACRAMENTO'"),
-  cityLayer('city_neighborhoods', 'Neighborhoods', '1=1')]).catch((e) => die(`City layer download failed: ${e.message}`));
-if (limits.features.length !== 1) die(`expected one City of Sacramento polygon, found ${limits.features.length}`);
+const hoods = await cityLayer('city_neighborhoods', 'Neighborhoods', '1=1').catch((e) => die(`City layer download failed: ${e.message}`));
 const built = read(`${OUT}/stats.json`), ORIGIN = built.origin_utm;
+const { layer: limits, rings: cityRings, local, inCity } = await cityLimits(ORIGIN);
 const index0 = read(`${TILES}/index.json`), SIZE = index0.size;
-
-/** Even-odd test over flat [x, y, x, y, ...] rings, which also takes care of holes. */
-const inRing = (x, y, r) => {
-  let c = false;
-  for (let i = 0, j = r.length - 2; i < r.length; j = i, i += 2)
-    if (r[i + 1] > y !== r[j + 1] > y && x < ((r[j] - r[i]) * (y - r[i + 1])) / (r[j + 1] - r[i + 1]) + r[i]) c = !c;
-  return c;
-};
-const local = (ring) => ring.slice(0, -1).flatMap(([x, y]) => [x - ORIGIN[0], y - ORIGIN[1]]);
-const cityRings = limits.features[0].geometry.rings.map(local);
-const inCity = (x, y) => cityRings.filter((r) => inRing(x, y, r)).length % 2 === 1;
 
 const man = read(`${RAW}/manifest.json`);
 const features = man.files.flatMap((f) => read(`${RAW}/${f}`).features);
@@ -283,26 +233,15 @@ const list = [...tiles].sort((a, b) => a[0].localeCompare(b[0], 'en', { numeric:
 });
 writeFileSync(`${TILES}/manifest.json`, JSON.stringify({ size: SIZE, origin_utm: ORIGIN, tiles: list }));
 
-const spread = (v) => { v.sort((a, b) => a - b); return { min: v[0], median: v[v.length >> 1], max: v.at(-1) }; };
-const bytes = (f) => { const b = readFileSync(`${OUT}/${f}`); return { bytes: b.length, gzip: gzipSync(b).length }; };
-const { trees: _t, tiles: _i, lod0: _l, payload: _p, ...rest } = built;
+const { trees: _t, ...rest } = built;
 const out = { ...rest, trees: stats,
   city_limits: { layer: `${CITY}/City_Boundary/FeatureServer/0`, name: 'GIS.CITIES_SAC_COUNTY', where: "DISTRICT = 'CITY OF SACRAMENTO'", features: limits.features.length,
     fetched: limits.fetched, rings: cityRings.length, shape_area_sq_mi: Math.round((limits.features[0].attributes.Shape__Area / 27878400) * 100) / 100, utm_area_sq_mi: Math.round((cityArea / 2589988.11) * 100) / 100 },
   neighborhoods: { layer: `${CITY}/Neighborhoods/FeatureServer/0`, count: places.length, fetched: hoods.fetched },
-  tiles: { size_m: SIZE, count: list.length, with_buildings: list.filter((t) => t.buildings).length, with_trees: list.filter((t) => t.trees).length,
-    files: list.reduce((s, t) => s + Object.values(t.bytes).filter(Boolean).length, 0), bytes: spread(list.map((t) => t.bytes.lo + t.bytes.full + t.bytes.trees)),
-    total_bytes: list.reduce((s, t) => s + t.bytes.lo + t.bytes.full + t.bytes.trees, 0) } };
-const LOD0 = ['base.json', 'massing.bin', 'lights.bin', 'canopy.bin', 'city.json', 'trees.json', 'transit.json', 'transit.bin', 'tiles/manifest.json'];
-out.lod0 = { files: Object.fromEntries(LOD0.map((f) => [f, bytes(f)])) };
-out.lod0.bytes = LOD0.reduce((s, f) => s + out.lod0.files[f].bytes, 0);
-out.lod0.gzip_bytes = LOD0.reduce((s, f) => s + out.lod0.files[f].gzip, 0);
-out.payload = { total_bytes: out.lod0.bytes + out.tiles.total_bytes, note: 'overview files plus every tile, without stats.json' };
-for (const t of list) for (const [k, n] of Object.entries(t.bytes)) if (n && statSync(`${TILES}/${t.id}.${k}.bin`).size !== n) die(`${t.id}.${k}.bin: size differs from the manifest`);
+  ...totals() };
 if (list.reduce((s, t) => s + t.trees, 0) !== kept.length || list.reduce((s, t) => s + t.buildings, 0) !== built.buildings.drawn) die('tile counts do not add up');
 writeFileSync(`${OUT}/stats.json`, JSON.stringify(out, null, 2));
 
-const N = (n) => n.toLocaleString('en-US').padStart(8);
 console.log(`\nCity limits: ${out.city_limits.shape_area_sq_mi} sq mi, ${cityRings.length} rings. Neighborhoods: ${places.length}`);
 console.log(`City trees (fetched ${man.fetched}, layer last edited ${man.layerEdited})`);
 console.log(`  service count ${N(man.count)} | downloaded ${N(features.length)} | unique ASSET_ID ${N(assets.size)}`);
@@ -316,6 +255,5 @@ console.log(`  drawn ${N(kept.length)}  (${N(kept.length)} + ${dropped} excluded
 }
 console.log('  names:', stats.names, '\n  default DBH class:', stats.dbh_default_class);
 console.log('  unmapped:', stats.unmapped.map((t) => `${t.name} ${t.count}`).join(', '));
-const mb = (n) => `${(n / 1e6).toFixed(2)} MB`;
 console.log(`Tiles: ${out.tiles.count} (${SIZE} m), min ${out.tiles.bytes.min} B, median ${out.tiles.bytes.median} B, max ${out.tiles.bytes.max} B, all ${mb(out.tiles.total_bytes)}`);
 console.log(`Overview: ${mb(out.lod0.bytes)} (${mb(out.lod0.gzip_bytes)} gzipped). Everything: ${mb(out.payload.total_bytes)}`);

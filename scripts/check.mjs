@@ -46,10 +46,10 @@ function data() {
     for (let i = 0, j = r.length - 2; i < r.length; j = i, i += 2) if (r[i + 1] > y !== r[j + 1] > y && x < ((r[j] - r[i]) * (y - r[i + 1])) / (r[j + 1] - r[i + 1]) + r[i]) c = !c;
     return c;
   }).length % 2 === 1;
-  let bad = 0, buildings = 0, boxes = 0, trees = 0, out = 0, files = 0, bytes = 0;
+  let bad = 0, buildings = 0, boxes = 0, trees = 0, lights = 0, out = 0, dark = 0, files = 0, bytes = 0;
   for (const t of m.tiles) {
     const [w, south] = t.bounds;
-    buildings += t.buildings; trees += t.trees;
+    buildings += t.buildings; trees += t.trees; lights += t.lights;
     for (const [k, n] of Object.entries(t.bytes)) {
       const f = `dist/data/tiles/${t.id}.${k}.bin`;
       if (!n) { bad += existsSync(f); continue; }
@@ -57,6 +57,10 @@ function data() {
       if (!existsSync(f) || statSync(f).size !== n) { bad++; continue; }
       const b = readFileSync(f);
       if (k === 'lo') boxes += b.readUInt32LE(0);
+      if (k === 'lights') {
+        if (n !== t.lights * 16) bad++;
+        for (let i = 0; i < n; i += 16) dark += !inside((w + m.size / 2) * 10 + b.readInt16LE(i), (south + m.size / 2) * 10 + b.readInt16LE(i + 2));
+      }
       if (k === 'trees') {
         if (n !== t.trees * 8) bad++;
         for (let i = 0; i < n; i += 8) out += !inside((w + m.size / 2) * 10 + b.readInt16LE(i), (south + m.size / 2) * 10 + b.readInt16LE(i + 2));
@@ -66,6 +70,28 @@ function data() {
   expect(bad === 0 && files === s.tiles.files && bytes === s.tiles.total_bytes && readdirSync('dist/data/tiles').filter((f) => f.endsWith('.bin')).length === files, `${m.tiles.length} tiles, ${files} files, ${(bytes / 1e6).toFixed(2)} MB: all present at the size the manifest gives`);
   expect(buildings === B.drawn && trees === R.drawn, 'tile counts add up to the buildings and trees drawn');
   expect(B.drawn - boxes >= 0 && B.drawn - boxes < 60, `${boxes} buildings have a simple box (${B.drawn - boxes} under 1 sq m or drawn as the bridge)`);
+  const L = s.streetlights;
+  expect(L.service_count === L.downloaded && L.downloaded === L.unique_gisobjid, `streetlights: service count, downloaded and unique GISOBJIDs are all ${L.service_count}`);
+  expect(L.drawn + sum(L.excluded) === L.downloaded, `streetlights: ${L.drawn} drawn + ${L.excluded_total} excluded = ${L.downloaded}`);
+  expect([L.by_lamp_type, L.by_pole_type, L.by_owner].every((o) => sum(o) === L.drawn), 'streetlights: lamp, pole and owner tables each add up to the lights drawn');
+  expect(lights === L.drawn && statSync('dist/data/lights-overview.bin').size === L.drawn * 6, `streetlights: tiles and overview both hold ${lights}`);
+  expect(dark <= 5, `streetlights are inside the city limits (${dark} within rounding of the line)`);
+
+  const Q = s.calls311, file = readFileSync('dist/data/calls311.json', 'utf8'), q = JSON.parse(file), slots = q.categories.length;
+  const windowSum = (w) => q.cells.reduce((x, c) => x + c.slice(2 + w * slots, 2 + (w + 1) * slots).reduce((y, n) => y + n, 0), 0);
+  expect(Q.service_window_count === Q.downloaded && Q.aggregated_count + sum(Q.excluded) === Q.downloaded, `311: service count and downloaded are ${Q.downloaded}; ${Q.aggregated_count} counted + ${Q.excluded_total} excluded`);
+  expect(['30d', '90d', '12m'].every((k, w) => windowSum(w) === Q.windows[k].aggregated && sum(Q.by_category[k]) === Q.windows[k].aggregated && q.categories.reduce((x, c) => x + c.counts[w], 0) === Q.windows[k].aggregated) && windowSum(2) === Q.aggregated_count, `311: hexagons and category tables add up in all three windows`);
+  expect(q.cells.every((c) => Array.from({ length: slots }, (_, i) => c[2 + i] <= c[2 + slots + i] && c[2 + slots + i] <= c[2 + 2 * slots + i]).every(Boolean)), `311: 30 d (${windowSum(0)}) <= 90 d (${windowSum(1)}) <= 12 mo (${windowSum(2)}) in every hexagon and category`);
+  const allowed = ['dateField', 'timeZone', 'first', 'last', 'layerEdited', 'spacing', 'count', 'windows', 'categories', 'cells', 'onePoint'];
+  const words = JSON.stringify({ ...q, cells: 0, onePoint: 0 });
+  expect(Object.keys(q).every((k) => allowed.includes(k)) && q.cells.every((c) => c.length === 2 + 3 * slots && c.every(Number.isInteger)) && !/address|ticket|reference|street"|phone|email|\d{6}-\d+/i.test(words), '311: the file holds only counts, categories and dates, no address, ticket or reference number');
+  // A cell on the edge may have its centre outside. Then the limits must cross it, or lie inside it.
+  const reach = q.spacing / Math.sqrt(3), near = (x, y) => city.limits.some((r) => { for (let i = 0, j = r.length - 2; i < r.length; j = i, i += 2) {
+    const [ax, ay, bx, by] = [r[j] / 10, r[j + 1] / 10, r[i] / 10, r[i + 1] / 10], dx = bx - ax, dy = by - ay, u = Math.min(1, Math.max(0, ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy || 1)));
+    if (Math.hypot(ax + u * dx - x, ay + u * dy - y) <= reach) return true; } return false; });
+  const over = q.cells.filter(([x, y]) => !inside(x * 10, y * 10));
+  expect(over.every(([x, y]) => near(x, y)), `311: ${q.cells.length - over.length} hexagon centres are inside the limits, the other ${over.length} hexagons touch them`);
+  expect(sum(Object.fromEntries(Object.entries(s.payload.layers).map(([k, v]) => [k, v.total_bytes]))) === s.payload.total_bytes, `payload by layer adds up to ${(s.payload.total_bytes / 1e6).toFixed(2)} MB`);
   expect(out <= 5, `trees are inside the city limits (${out} within rounding of the line)`);
 }
 
@@ -87,8 +113,8 @@ async function film() {
     });
     expect(p.mean > 15 && p.sd > 15 && s.vehicles > 0 && s.trees > 0, `t=${t}: picture has content (mean ${p.mean.toFixed(0)}, sd ${p.sd.toFixed(0)}), ${s.vehicles} vehicles, ${s.trees} trees in view`);
   }
-  // Compares the WebGL canvas. The GPU itself rounds one or two of the 6.2 million values differently by a single
-  // level in about 1 frame in 50 (also with every tree hidden), so that much is allowed and nothing more.
+  // Compares the WebGL canvas. The GPU itself rounds a few values differently by one level, even when one page draws the same
+  // frame twice: 0 to 7 of the 8.3 million in 40 comparisons. A wrong drawing order shows as 48 to 400 values and steps up to 5.
   const shot = (p, t) => p.evaluate(async (x) => {
     await window.film.renderAt(x);
     const c = Object.assign(document.createElement('canvas'), { width: 1080, height: 1920 }), g = c.getContext('2d');
@@ -100,7 +126,7 @@ async function film() {
   const [one, two] = (await Promise.all([shot(a, 7), shot(b, 13).then(() => shot(b, 7))])).map((x) => Buffer.from(x, 'base64'));
   let off = 0, step = 0;
   for (let i = 0; i < one.length; i++) if (one[i] !== two[i]) { off++; step = Math.max(step, Math.abs(one[i] - two[i])); }
-  expect(one.length === two.length && one.length === 1080 * 1920 * 4 && off <= 6 && step <= 1,
+  expect(one.length === two.length && one.length === 1080 * 1920 * 4 && off <= 24 && step <= 1,
     `the same t gives the same 3D picture in two different pages (${off} of ${one.length} values differ, largest step ${step})`);
   const box = await a.evaluate(() => ['#head h1', '#subtitle', '#clock', '#foot p:last-child'].map((q) => {
     const r = document.createRange(); r.selectNodeContents(document.querySelector(q)); const k = r.getBoundingClientRect(); return [k.left, k.right];
@@ -125,8 +151,8 @@ const card = async (p, press) => {
     if (!t) continue;
     await press(t.x, t.y);
     await p.waitForTimeout(200);
-    if (await p.locator('#tree-info').isVisible()) {
-      const text = (await p.locator('#tree-info').innerText()).replace(/\n/g, ' / '), ring = await p.locator('#tree-ring').boundingBox();
+    if (await p.locator('#card').isVisible()) {
+      const text = (await p.locator('#card').innerText()).replace(/\n/g, ' / '), ring = await p.locator('#tree-ring').boundingBox();
       const off = Math.hypot(ring.x + ring.width / 2 - t.x, ring.y + ring.height / 2 - t.y);
       return text.startsWith(t.name) && off < 6 ? text : `wrong tree, ${off.toFixed(0)} px off: ${text}`;
     }
@@ -134,6 +160,88 @@ const card = async (p, press) => {
   return '';
 };
 const cardOk = (text) => !text.startsWith('wrong') && /DBH/.test(text) && /Drawn \d+ m tall/.test(text) && /Deciduous|Evergreen|unknown/.test(text);
+
+const pause = (p, ms = 250) => p.waitForTimeout(ms);
+/** Layers, credits, 311 filter and both new cards, the same on desktop and phone. `press` is a real click or tap at a point. */
+async function twin(p, say, name, press) {
+  const hit = async (sel) => { const l = p.locator(sel); await l.scrollIntoViewIfNeeded(); await pause(p, 60); const b = await l.boundingBox(); await press(b.x + b.width / 2, b.y + b.height / 2); await pause(p, 150); };
+  const text = async (sel) => (await p.locator(sel).innerText()).replace(/\s*\n\s*/g, ' / ');
+  const pixels = async () => { const b = await p.screenshot(); return p.evaluate(async (d) => {
+    const i = await createImageBitmap(await (await fetch(`data:image/png;base64,${d}`)).blob()), c = new OffscreenCanvas(160, 160), g = c.getContext('2d');
+    g.drawImage(i, i.width * 0.35, i.height * 0.55, i.width * 0.5, i.height * 0.2, 0, 0, 160, 160);
+    return [...g.getImageData(0, 0, 160, 160).data];
+  }, b.toString('base64')); };
+  const differ = (a, b) => a.reduce((x, v, i) => x + Math.abs(v - b[i]), 0) / a.length;
+  const start = await p.evaluate(() => window.app.layers);
+  say(start.buildings && start.trees && start.transit && start.lights && !start.calls, 'starts with buildings, trees, transit and streetlights on and 311 off');
+
+  // Each switch changes the state and the picture. Time stands still, so nothing else moves.
+  await p.evaluate(() => window.app.jump({ x: -700, z: 300, heading: 0.6, tilt: 0.9, distance: 1500 })); await pause(p, 400); await loaded(p);
+  if ((await p.textContent('#play')) === 'Pause') await hit('#play');
+  await hit('#layers-button');
+  say(await p.locator('#layers-panel').isVisible() && await p.locator('.layer').count() === 5, 'Layers opens with five switches');
+  await p.screenshot({ path: `output/check/${name}-layers.png` });
+  const failed = [];
+  for (const k of ['buildings', 'trees', 'transit', 'lights', 'calls']) {
+    if (k === 'transit') { await p.evaluate(() => window.app.jump({ x: -700, z: 300, heading: 0.6, tilt: 0.9, distance: 3500 })); await pause(p, 400); await loaded(p); }
+    const sel = `.layer[data-layer=${k}]`, was = await p.getAttribute(sel, 'aria-checked'), a = await pixels();
+    await hit(sel); if (k === 'calls') await p.waitForSelector('#calls-pills button'); await pause(p, 900);
+    const b = await pixels(), now = await p.getAttribute(sel, 'aria-checked');
+    await hit(sel); await pause(p, 900); await loaded(p);
+    const c = await pixels(), d = differ(a, b), e = differ(a, c);
+    if (was === now || d < 0.15 || e > d * 0.5 || (await p.getAttribute(sel, 'aria-checked')) !== was) failed.push(`${k} (${was}>${now}, picture ${d.toFixed(2)}, back ${e.toFixed(2)})`);
+  }
+  say(!failed.length, `all five layers switch off and on, in state and in picture ${failed.join(', ')}`);
+  await hit('#sources-button');
+  const credits = await p.locator('#source-list section').evaluateAll((l) => l.map((x) => x.innerText));
+  say(credits.length === 5 && credits.every((c) => /Vintage/.test(c) && /Drawn/.test(c) && /\d/.test(c) && /Note/.test(c)) && credits.some((c) => c.includes('DateCreated')), 'Data and sources lists all five layers with source, vintage, count and note');
+  await p.locator('#sources-button').scrollIntoViewIfNeeded();
+  await p.screenshot({ path: `output/check/${name}-sources.png` });
+  await hit('#sources-button'); await hit('#layers-button');
+
+  // 311: one tap on, windows, category, card.
+  await hit('#home'); await rest(p);
+  await hit('#calls-button'); await rest(p, 900);
+  const s = JSON.parse(readFileSync('dist/data/stats.json', 'utf8')).calls311, number = (n) => n.toLocaleString('en-US'), wrong = [];
+  for (const [w, days] of [['30d', 'Nov 30'], ['12m', 'Dec 29, 2025'], ['90d', 'Oct 1']]) {
+    await hit(`#calls-window [data-window='${w}']`);
+    const t = await text('#calls-note');
+    if (!t.includes(number(s.windows[w].aggregated)) || !t.includes(days) || (await p.evaluate(() => window.app.twin.calls.window)) !== w) wrong.push(`${w}: ${t}`);
+  }
+  say(!wrong.length, `311: 30 d, 90 d and 12 mo show their own totals and dates ${wrong.join(', ')}`);
+  const small = await p.locator('#hud button, #controls button, #search-input, #layer-buttons button, #calls-bar button').evaluateAll((l) => l.filter((b) => b.offsetWidth < 40 || b.offsetHeight < 40).map((b) => b.textContent));
+  await hit('#layers-button');
+  small.push(...await p.locator('#layers-panel button, #layers-panel summary').evaluateAll((l) => l.filter((b) => b.offsetWidth < 40 || b.offsetHeight < 40).map((b) => b.textContent)));
+  const layout = await p.evaluate(() => { const r = (q) => document.querySelector(q).getBoundingClientRect(), a = r('#layers-panel'), b = r('#calls-bar'); return a.bottom <= b.top && b.left >= 0 && b.right <= innerWidth && document.documentElement.scrollWidth <= innerWidth; });
+  await hit('#layers-button');
+  say(!small.length && layout, `every button, switch and pill is at least 40 px, and panel and 311 bar do not overlap ${small.join(', ')}`);
+  await hit(`#calls-pills [data-category='2']`); await pause(p, 900);
+  const third = s.top_categories[2];
+  say((await text('#calls-note')).includes(number(s.by_category['90d'][third])), `311: filter ${third} shows ${number(s.by_category['90d'][third])} calls`);
+  await p.screenshot({ path: `output/check/${name}-311-filter.png` });
+  await hit(`#calls-pills [data-category='-1']`); await pause(p, 900);
+  const hex = await p.evaluate(() => window.app.findHex());
+  if (hex) await press(hex.x, hex.y);
+  await pause(p);
+  const calls = hex && await p.locator('#card').isVisible() ? await text('#card') : '';
+  const rows = await p.locator('#card li span:last-child').allInnerTexts(), added = rows.reduce((x, r) => x + Number(r.replace(/,/g, '')), 0);
+  say(calls.startsWith(`${number(hex?.total ?? -1)} call`) && calls.includes('Oct 1 to Dec 29, 2026') && added === hex.total, `tapping a 311 column opens its card, and its categories add up: ${calls}`);
+  const free = await p.evaluate(() => { const a = document.getElementById('card').getBoundingClientRect(), b = document.getElementById('calls-bar').getBoundingClientRect(); return a.left >= 0 && a.right <= innerWidth && a.top >= 0 && a.bottom <= b.top; });
+  say(free, 'the card fits on screen, clear of the 311 bar');
+  await p.screenshot({ path: `output/check/${name}-311-card.png` });
+  await hit('#calls-close');
+  say(!(await p.locator('#calls-bar').isVisible()) && !(await p.locator('#card').isVisible()), 'closing 311 removes its bar and its card');
+  await rest(p);
+
+  // Street light card, in Midtown where sodium and LED meet.
+  await p.evaluate(() => window.app.jump({ x: 1430, z: 780, heading: 0.32, tilt: 1.08, distance: 200 })); await pause(p, 400); await loaded(p); await pause(p);
+  const v = p.viewportSize(), light = await p.evaluate(([x, y]) => window.app.findLight(x, y), [v.width / 2, v.height * 0.5]);
+  if (light) await press(light.x, light.y);
+  await pause(p);
+  const lamp = light && await p.locator('#card').isVisible() ? await text('#card') : '';
+  say(lamp.startsWith(`Streetlight ${light?.id}`) && ['Lamp', 'Wattage', 'Pole', 'Owner', 'Asset ID', 'Commissioned'].every((k) => lamp.includes(k)), `tapping a streetlight opens its card: ${lamp}`);
+  await p.screenshot({ path: `output/check/${name}-light-card.png` });
+}
 
 async function desktop() {
   const { pages: [p], errors, close } = await open({ query: '', viewport: { width: 1440, height: 900 } });
@@ -188,11 +296,12 @@ async function desktop() {
   await p.screenshot({ path: 'output/check/desktop-street.png' });
   await p.keyboard.press('Escape');
   await p.mouse.move(5, 895); await p.waitForTimeout(150);
-  say(!(await p.locator('#tree-info').isVisible()), 'Escape closes the card');
+  say(!(await p.locator('#card').isVisible()), 'Escape closes the card');
 
   await p.click('#compass'); await rest(p);
   const n = await view(p);
-  say(Math.abs(deg(n.heading)) < 0.01 && /rotate\(-?0deg\)/.test(await p.locator('#compass svg').getAttribute('style')), 'compass turns the view north');
+  const needle = await p.locator('#compass svg').getAttribute('style');
+  say(Math.abs(deg(n.heading)) < 0.01 && /rotate\(-?0deg\)/.test(needle), `compass turns the view north (${deg(n.heading).toFixed(3)} degrees, ${needle})`);
 
   // Tilt limit, by mouse and by key, from close to the ground.
   await p.mouse.move(700, 300); await p.mouse.down({ button: 'right' });
@@ -236,9 +345,9 @@ async function desktop() {
   say(far(await view(p), places['Central Oak Park']) < 5, 'without the address service, neighborhood search still flies');
 
   // Mode switch, scrubber, legend.
-  await p.click('#tree-total');
+  await p.click('#layers-button'); await p.click('#tree-total');
   say(await p.locator('#trees .row').count() === 10, 'tree legend lists 10 archetypes');
-  await p.click('#play'); await p.locator('#scrub').fill('12'); await p.waitForTimeout(100);
+  if ((await p.textContent('#play')) === 'Pause') await p.click('#play'); await p.locator('#scrub').fill('12'); await p.waitForTimeout(100);
   await p.click('#mode'); await p.waitForTimeout(400);
   say((await p.textContent('#clock')) === '5:09 PM PST' && await p.locator('#head h1').isVisible() && !(await p.locator('#hud').isVisible()), 'Film button and scrubber show the film at 5:09 PM');
   await p.screenshot({ path: 'output/check/film-browser.png' });
@@ -285,22 +394,37 @@ async function mobile() {
   say(!errors.length, `no console or page errors ${errors.join(' | ')}`);
 }
 
+/** The layer tests get pages of their own, so they run beside the navigation tests instead of after them. */
+async function layers(name, options, tap) {
+  const { pages: [p], errors, close } = await open({ query: '', ...options });
+  const say = (ok, what) => expect(ok, `${name} layers: ${what}`);
+  await rest(p);
+  await twin(p, say, name, (x, y) => (tap ? p.touchscreen.tap(x, y) : p.mouse.click(x, y)));
+  await close();
+  say(!errors.length, `no console or page errors ${errors.join(' | ')}`);
+}
+const PHONE = { viewport: { width: 390, height: 844 }, context: { hasTouch: true, isMobile: true, deviceScaleFactor: 3 } };
+
 /** Two numbers per view: what the screen loop achieves (capped by the display rate) and what a frame really costs with the cap off. */
 async function speed() {
-  const views = { citywide: null, street: { x: 3900, z: 1500, heading: 0.5, tilt: 1.2, distance: 220 } };
+  const street = { x: 3900, z: 1500, heading: 0.5, tilt: 1.2, distance: 220 };
+  // Streetlights are on everywhere; the last two views add the 311 columns.
+  const views = { citywide: null, street, 'neighborhood': { x: -695, z: 3387, heading: 0, tilt: 1.0, distance: 2600 }, 'street with 311': street, 'citywide with 311': 'home' };
   for (const [name, opts] of [['desktop 1440x900', { viewport: { width: 1440, height: 900 } }], ['phone layout 390x844 at 1.75x (on this GPU, not a phone)', { viewport: { width: 390, height: 844 }, context: { hasTouch: true, isMobile: true, deviceScaleFactor: 3 } }]]) {
     const { pages: [p], errors, close } = await open({ query: '', ...opts });
     if (name.startsWith('desktop')) console.log(`     GPU: ${await p.evaluate(() => window.app.gpu)}`);
     for (const [where, to] of Object.entries(views)) {
-      if (to) await p.evaluate((v) => window.app.jump(v), to);
+      if (where === 'street with 311') { await p.click('#calls-button'); await p.waitForSelector('#calls-pills button'); }
+      if (to === 'home') { await p.click('#home'); await rest(p); } else if (to) await p.evaluate((v) => window.app.jump(v), to);
       await p.waitForTimeout(300); await loaded(p); await p.waitForTimeout(700);
       const r = await p.evaluate(async () => {
         const at = await new Promise((done) => { const l = []; const f = (n) => { l.push(n); if (l.length < 181) requestAnimationFrame(f); else done(l); }; requestAnimationFrame(f); });
         const c = window.app.cost(70).slice(10).sort((x, y) => x - y);
         return { fps: 180000 / (at[180] - at[0]), median: c[30], p95: c[56], q: window.app.quality };
       });
+      expect(r.fps > 57, `${name}, ${where}: 60 fps on screen`);
       console.log(`     ${name}, ${where}: ${r.fps.toFixed(0)} fps on screen; ${r.median.toFixed(1)} ms per frame uncapped (95th percentile ${r.p95.toFixed(1)} ms); ${r.q.calls} draw calls, ${(r.q.triangles / 1e6).toFixed(2)} M triangles, pixel ratio ${r.q.pixelRatio}`);
-      expect(r.median < 33, `${name}, ${where}: a frame takes under 33 ms`);
+      expect(r.p95 < 16.7, `${name}, ${where}: 95 in 100 uncapped frames take under 16.7 ms`);
     }
     await close();
     expect(!errors.length, `${name}: no errors while measuring ${errors.join(' | ')}`);
@@ -309,7 +433,8 @@ async function speed() {
 
 data();
 const only = process.argv.slice(2), run = (n, f) => (!only.length || only.includes(n) ? f() : null);
-await Promise.all([run('film', film), run('desktop', desktop), run('mobile', mobile)].map((j) => j?.catch?.((e) => expect(false, `stopped: ${e.message.split('\n')[0]}`))));
+await Promise.all([run('film', film), run('desktop', desktop), run('mobile', mobile),
+  run('desktop-layers', () => layers('desktop', { viewport: { width: 1440, height: 900 } }, false)), run('phone-layers', () => layers('phone', PHONE, true))].map((j) => j?.catch?.((e) => expect(false, `stopped: ${e.message.split('\n')[0]}`))));
 await run('speed', speed);
 if (failures.length) { console.error(`${failures.length} check(s) failed`); process.exit(1); }
 console.log('All checks passed');

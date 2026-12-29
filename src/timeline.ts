@@ -13,6 +13,12 @@ export function clockText(t: number): string {
   return `${((h + 11) % 12) + 1}:${String(Math.floor(s / 60) % 60).padStart(2, '0')} PM PST`;
 }
 
+/** The film's 311 wave: columns rise outwards from Tower Bridge, stand for a moment and sink again. Distances in metres. */
+export const CALLS_FROM = 8.5;
+export const callsWave = (t: number) => ({ x: -1613, z: 68, front: Math.max(0, t - CALLS_FROM) * 1100, tail: Math.max(0, t - 14) * 1100 });
+/** How visible the 311 caption is. */
+export const callsCaption = (t: number) => Math.min(1, Math.max(0, Math.min(t - CALLS_FROM, 17 - t)));
+
 /** Scene axes: x east, y up, z south. */
 const at = (east: number, north: number, up: number) => new Vector3(east, up, -north);
 

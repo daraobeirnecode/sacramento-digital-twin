@@ -13,10 +13,14 @@ output/
 __pycache__/
 
 .vercel
-# City of Sacramento tree data is fetched, never committed. npm run build makes these if missing.
+# City of Sacramento data is fetched, never committed. npm run build makes these if missing.
 public/data/trees.json
 public/data/canopy.bin
 public/data/city.json
 public/data/tiles/*.trees.bin
+public/data/tiles/*.lights.bin
+public/data/lights-overview.bin
+public/data/streetlights.json
+public/data/calls311.json
 public/data/tiles/manifest.json
 claude-*.log

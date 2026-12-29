@@ -97,8 +97,8 @@ if (!tree) throw new Error('no tree in reach of the cursor');
 await moveTo(tree.x, tree.y, 20);
 await p.mouse.down(); await frame(3); await p.mouse.up();
 await frame(20);
-if (!(await p.locator('#tree-info').isVisible())) throw new Error('the species card did not open');
-const card = (await p.locator('#tree-info').innerText()).replace(/\n/g, ' / ');
+if (!(await p.locator('#card').isVisible())) throw new Error('the species card did not open');
+const card = (await p.locator('#card').innerText()).replace(/\n/g, ' / ');
 if (!card.startsWith(tree.name)) throw new Error(`clicked ${tree.name}, card shows ${card}`);
 await frame(105); await still3(3);
 

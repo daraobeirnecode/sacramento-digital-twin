@@ -220,12 +220,13 @@ export class Trees {
     k.mesh = new THREE.InstancedMesh(k.geometry, k.material, room);
     k.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     k.mesh.frustumCulled = false;
-    k.mesh.renderOrder = 4;
+    // A fixed order: three.js would sort by a bounding sphere taken once, from whichever trees the first frame held, and twig cover depends on order.
+    k.mesh.renderOrder = 4 + this.meta.archetypes.indexOf(k.info) * 1e-6;
     k.mesh.layers.set(PLAIN);
     this.group.add(k.mesh);
   }
 
-  add(id: string, data: TreeData, box: THREE.Box3) {
+  add(id: string, data: TreeData, box: THREE.Box3, turn: number) {
     const g = new THREE.InstancedBufferGeometry();
     for (const k of ['position', 'normal']) g.setAttribute(k, this.unit.getAttribute(k));
     const inst = new THREE.InstancedInterleavedBuffer(data.crown, 8);
@@ -234,7 +235,7 @@ export class Trees {
     g.instanceCount = data.count;
     g.boundingSphere = box.getBoundingSphere(new THREE.Sphere());
     const far = new THREE.Mesh(g, this.far);
-    far.renderOrder = 4;
+    far.renderOrder = 4 + turn;
     far.layers.set(PLAIN);
     this.group.add(far);
     const kinds = new Uint32Array(this.kinds.length);
@@ -255,7 +256,8 @@ export class Trees {
     const view = new THREE.Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
     const frustum = new THREE.Frustum().setFromProjectionMatrix(view), eye = camera.position, reach = shaders.shared.uNear.value;
     const near: Patch[] = [], need = new Uint32Array(this.kinds.length);
-    this.loaded = 0;
+    this.loaded = this.visible = 0;
+    if (!this.group.visible) return;
     // Sorted, because tiles arrive in any order and twig cover depends on drawing order.
     for (const id of [...this.patches.keys()].sort()) {
       const p = this.patches.get(id)!;
@@ -277,7 +279,6 @@ export class Trees {
         lit[n * 2 + 1] = light[i * 2 + 1];
       }
     }
-    this.visible = 0;
     for (const k of this.kinds) {
       k.mesh.count = k.count;
       k.mesh.visible = k.count > 0;

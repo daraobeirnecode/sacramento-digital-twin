@@ -2,7 +2,8 @@ import * as THREE from 'three';
 import type { Manifest, TileInfo } from './data';
 import type { MeshData } from './geometry';
 import * as shaders from './shaders';
-import type { Ask, FullData, Init, Kind, LoData, Reply, TreeData } from './tile.worker';
+import type { Streetlights } from './streetlights';
+import type { Ask, FullData, Init, Kind, LightData, LoData, Reply, TreeData } from './tile.worker';
 import type { Trees } from './trees';
 
 /** Only shown to the main camera, or also mirrored in the rivers. */
@@ -28,7 +29,8 @@ export function boxes(instances: Float32Array, stride: number, count: number, ti
   return g;
 }
 
-interface Tile { info: TileInfo; box: THREE.Box3; dist: number; seen: boolean; used: number; lo?: THREE.Group; full?: THREE.Group; walls?: THREE.Mesh; trees?: TreeData; busy: Set<Kind>; failed: Partial<Record<Kind, number>> }
+/** `turn` settles the drawing order between tiles. Left alone, three.js uses the order they arrived in, which differs from run to run. */
+interface Tile { info: TileInfo; turn: number; box: THREE.Box3; dist: number; seen: boolean; used: number; lo?: THREE.Group; full?: THREE.Group; walls?: THREE.Mesh; trees?: TreeData; lights?: LightData; busy: Set<Kind>; failed: Partial<Record<Kind, number>> }
 
 /** Streams tiles around the camera: nearest and visible first, a few at a time, least recently used thrown away. */
 export class Tiles {
@@ -37,6 +39,8 @@ export class Tiles {
   readonly grid: THREE.Vector4;
   loadedBytes = 0;
   settled = false;
+  /** Layers that are switched off are neither drawn nor fetched. */
+  readonly on = { buildings: true, trees: true, lights: true };
   private tiles: Tile[];
   private worker = new Worker(new URL('./tile.worker.ts', import.meta.url), { type: 'module' });
   private asked = new Map<number, [Tile, Kind]>();
@@ -47,12 +51,11 @@ export class Tiles {
   private boxMaterial = shaders.material(shaders.massing, { side: THREE.FrontSide });
   private wallMaterial = shaders.material(shaders.building, { side: THREE.DoubleSide });
   private edgeMaterial = shaders.material(shaders.edges, { blending: THREE.AdditiveBlending, transparent: true, depthWrite: false });
-  private lampMaterial = shaders.material(shaders.points, { blending: THREE.AdditiveBlending, transparent: true, depthWrite: false });
 
-  constructor(manifest: Manifest, private trees: Trees, init: Omit<Init, 'init' | 'size' | 'base'>, public reach: Reach, private parallel: number) {
-    this.tiles = manifest.tiles.map((info) => {
+  constructor(manifest: Manifest, private trees: Trees, private lights: Streetlights, init: Omit<Init, 'init' | 'size' | 'base'>, public reach: Reach, private parallel: number) {
+    this.tiles = manifest.tiles.map((info, i) => {
       const [w, s, e, n] = info.bounds;
-      return { info, box: new THREE.Box3(new THREE.Vector3(w, -7, -n), new THREE.Vector3(e, Math.max(35, info.top), -s)), dist: 0, seen: false, used: 0, busy: new Set(), failed: {} };
+      return { info, turn: i * 1e-6, box: new THREE.Box3(new THREE.Vector3(w, -7, -n), new THREE.Vector3(e, Math.max(35, info.top), -s)), dist: 0, seen: false, used: 0, busy: new Set(), failed: {} };
     });
     const col = manifest.tiles.map((t) => t.bounds[0] / manifest.size), row = manifest.tiles.map((t) => t.bounds[1] / manifest.size);
     const [c0, r0] = [Math.min(...col), Math.min(...row)];
@@ -67,7 +70,7 @@ export class Tiles {
 
   get stats() {
     const n = (f: (t: Tile) => unknown) => this.tiles.filter(f).length;
-    return { lo: n((t) => t.lo), full: n((t) => t.full), trees: n((t) => t.trees), inFlight: this.asked.size, megabytes: this.loadedBytes / 1e6, settled: this.settled };
+    return { lo: n((t) => t.lo), full: n((t) => t.full), trees: n((t) => t.trees), lights: n((t) => t.lights), inFlight: this.asked.size, megabytes: this.loadedBytes / 1e6, settled: this.settled };
   }
   /** Meshes that can hide a tree. */
   walls() { return this.tiles.flatMap((t) => (t.full?.visible && t.walls ? [t.walls] : [])); }
@@ -76,7 +79,7 @@ export class Tiles {
     const o = new make(g, m);
     g.boundingBox = t.box.clone();
     g.boundingSphere = t.box.getBoundingSphere(new THREE.Sphere());
-    o.renderOrder = order;
+    o.renderOrder = order + t.turn;
     o.layers.set(layer);
     return o;
   }
@@ -91,13 +94,13 @@ export class Tiles {
       return;
     }
     this.loadedBytes += bytes;
-    if (kind === 'trees') { t.trees = data as TreeData; this.trees.add(t.info.id, t.trees, t.box); return; }
+    if (kind === 'trees') { t.trees = data as TreeData; this.trees.add(t.info.id, t.trees, t.box, t.turn); return; }
+    if (kind === 'lights') { t.lights = data as LightData; this.lights.add(t.info.id, t.lights, t.box, t.turn); return; }
     const g = new THREE.Group();
     if (kind === 'lo') {
       const d = data as LoData;
       const roads = geometry(d.roads);
-      const lamps = new THREE.BufferGeometry().setAttribute('position', new THREE.BufferAttribute(d.lamps, 3));
-      g.add(this.mesh(boxes(d.boxes, 8, d.boxCount), this.boxMaterial, 4, LAYER.tall, t), this.mesh(roads, this.roadMaterial, 3, LAYER.plain, t), this.mesh(lamps, this.lampMaterial, 5, LAYER.plain, t, THREE.Points as never));
+      g.add(this.mesh(boxes(d.boxes, 8, d.boxCount), this.boxMaterial, 4, LAYER.tall, t), this.mesh(roads, this.roadMaterial, 3, LAYER.plain, t));
       t.lo = g;
     } else {
       const d = data as FullData;
@@ -109,6 +112,7 @@ export class Tiles {
   }
   private drop(t: Tile, kind: Kind) {
     if (kind === 'trees') { this.trees.remove(t.info.id); delete t.trees; return; }
+    if (kind === 'lights') { this.lights.remove(t.info.id); delete t.lights; return; }
     const g = t[kind]!;
     this.group.remove(g);
     g.traverse((o) => (o as THREE.Mesh).geometry?.dispose());
@@ -124,7 +128,7 @@ export class Tiles {
 
     const frustum = new THREE.Frustum().setFromProjectionMatrix(new THREE.Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
     const want: { t: Tile; kind: Kind; rank: number }[] = [];
-    const { full, lo } = this.reach;
+    const { full, lo } = this.reach, { on } = this;
     let dirty = false;
     const mask = this.mask.image.data as Uint8Array;
     for (const t of this.tiles) {
@@ -136,19 +140,21 @@ export class Tiles {
         t.used = this.frame;
         const rank = t.dist + (t.seen ? 0 : 1500);
         if (missing('lo')) want.push({ t, kind: 'lo', rank });
-        if (missing('trees')) want.push({ t, kind: 'trees', rank: rank + 250 });
-        if (t.dist < full && missing('full')) want.push({ t, kind: 'full', rank: rank + 150 });
+        if (on.lights && missing('lights')) want.push({ t, kind: 'lights', rank: rank + 100 });
+        if (on.trees && missing('trees')) want.push({ t, kind: 'trees', rank: rank + 250 });
+        if (on.buildings && t.dist < full && missing('full')) want.push({ t, kind: 'full', rank: rank + 150 });
       }
       const near = t.dist < lo * 1.12;
-      if (t.full) t.full.visible = t.dist < full * 1.12;
+      if (t.full) t.full.visible = on.buildings && t.dist < full * 1.12;
       if (t.lo) {
         t.lo.visible = near;
-        t.lo.children[0].visible = !t.full?.visible;
+        t.lo.children[0].visible = on.buildings && !t.full?.visible;
       }
       const o = ((t.info.bounds[1] / this.grid.z - this.grid.y) * this.mask.image.width + t.info.bounds[0] / this.grid.z - this.grid.x) * 4;
-      const a = near && t.lo ? 255 : 0, c = near && t.trees ? 255 : 0;
-      if (mask[o] !== a || mask[o + 1] !== c) { mask[o] = a; mask[o + 1] = c; dirty = true; }
+      const a = near && t.lo ? 255 : 0, c = near && t.trees ? 255 : 0, l = near && t.lights ? 255 : 0;
+      if (mask[o] !== a || mask[o + 1] !== c || mask[o + 2] !== l) { mask[o] = a; mask[o + 1] = c; mask[o + 2] = l; dirty = true; }
       this.trees.show(t.info.id, near);
+      this.lights.show(t.info.id, near);
     }
     if (dirty) this.mask.needsUpdate = true;
     want.sort((a, b) => a.rank - b.rank);
@@ -156,13 +162,13 @@ export class Tiles {
       if (this.asked.size >= this.parallel) break;
       t.busy.add(kind);
       this.asked.set(++this.key, [t, kind]);
-      this.worker.postMessage({ key: this.key, id: t.info.id, kind, streets: t.info.bytes.lo > 0 } satisfies Ask & { streets: boolean });
+      this.worker.postMessage({ key: this.key, id: t.info.id, kind } satisfies Ask);
     }
     this.settled = !want.length && !this.asked.size && !this.arrived.length;
     if (!everywhere && this.frame % 30 === 0) this.evict();
   }
   private evict() {
-    for (const [kind, keep] of [['full', this.reach.keepFull], ['lo', this.reach.keepLo], ['trees', this.reach.keepLo]] as const) {
+    for (const [kind, keep] of [['full', this.reach.keepFull], ['lo', this.reach.keepLo], ['trees', this.reach.keepLo], ['lights', this.reach.keepLo]] as const) {
       const have = this.tiles.filter((t) => t[kind]);
       if (have.length <= keep) continue;
       const idle = have.filter((t) => t.used < this.frame - 20 || (kind === 'full' && !t.full!.visible)).sort((a, b) => a.used - b.used || b.dist - a.dist);

@@ -77,8 +77,8 @@ export function mainRoads(base: Base) {
   const out = new Ribbons();
   // Smaller roads first, so larger ones paint over them.
   for (const [rank, width, flat] of [...base.roads].sort((a, b) => b[0] - a[0])) out.add(ring(flat), width, rank, 0.2);
-  for (const [light, flat] of base.rails) out.add(ring(flat), light ? 4 : 3, 4, 0.25, false);
-  return { mesh: out.build(), lamps: out.lamps.done() };
+  for (const [light, flat] of base.rails) out.add(ring(flat), light ? 4 : 3, 4, 0.25);
+  return out.build();
 }
 
 /** What stands in for tiles that are not loaded: large and tall buildings as boxes, house glow and tree cover as soft dots. */
@@ -105,14 +105,14 @@ function overview(data: Overview) {
     o.layers.set(LAYER.plain);
     return o;
   };
-  return [large,
-    dots(data.canopy, (o) => { const k = data.canopy.getUint8(o + 4); return [k, data.canopy.getUint8(o + 5) / k]; }, 1, 1, {}, 2.5),
-    dots(data.lights, (o) => [data.lights.getUint16(o + 4, true), 0], 2, 0, { blending: THREE.AdditiveBlending }, 5)];
+  return { large,
+    canopy: dots(data.canopy, (o) => { const k = data.canopy.getUint8(o + 4); return [k, data.canopy.getUint8(o + 5) / k]; }, 1, 1, {}, 2.5),
+    houses: dots(data.lights, (o) => [data.lights.getUint16(o + 4, true), 0], 2, 0, { blending: THREE.AdditiveBlending }, 5) };
 }
 
 function cityLimits(rings: Rings) {
   const r = new Ribbons();
-  for (const flat of rings) { const p = ring(flat); r.add([...p, p[0]], 2, 0, 3, false); }
+  for (const flat of rings) { const p = ring(flat); r.add([...p, p[0]], 2, 0, 3); }
   return mesh(geometry(r.build()), shaders.material(shaders.limits, { blending: THREE.AdditiveBlending, transparent: true, depthWrite: false, depthTest: false }), 6, LAYER.plain);
 }
 
@@ -185,17 +185,14 @@ export function buildCity(data: Overview, roads: ReturnType<typeof mainRoads>, t
   river.frustumCulled = false;
   const uniforms = (river.material as THREE.ShaderMaterial).uniforms;
   Object.assign(uniforms, shaders.shared);
-  const lamps = new THREE.Points(new THREE.BufferGeometry().setAttribute('position', new THREE.BufferAttribute(roads.lamps, 3)),
-    shaders.material(shaders.points, { blending: THREE.AdditiveBlending, transparent: true, depthWrite: false }));
-  lamps.frustumCulled = false;
-  lamps.renderOrder = 5;
-  lamps.layers.set(LAYER.plain);
-  const line = cityLimits(data.city.limits);
-  group.add(dome, ...land(data.base), river, mesh(geometry(roads.mesh), shaders.roadMaterial(), 3, LAYER.plain), lamps, ...overview(data), line, tiles.group, towerBridge(data.base.bridge));
+  const far = overview(data), line = cityLimits(data.city.limits);
+  group.add(dome, ...land(data.base), river, mesh(geometry(roads), shaders.roadMaterial(), 3, LAYER.plain), far.large, far.canopy, far.houses, line, tiles.group, towerBridge(data.base.bridge));
   shaders.shared.uMask.value = tiles.mask;
   shaders.shared.uGrid.value.copy(tiles.grid);
   return {
     group,
+    /** Layer switches for the overview stand-ins. Rivers, roads and Tower Bridge are the base map and always stay. */
+    show(buildings: boolean, trees: boolean) { far.large.visible = far.houses.visible = buildings; far.canopy.visible = trees; },
     /** Mirror size in pixels. The film mirrors everything, live navigation only buildings and sky. */
     setMirror(width: number, height: number) { river.getRenderTarget().setSize(Math.max(2, Math.round(width)), Math.max(2, Math.round(height))); },
     update(t: number, camera: THREE.PerspectiveCamera, pixels: number, film: boolean) {

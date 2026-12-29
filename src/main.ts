@@ -10,13 +10,16 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { buildCity, mainRoads, WATER_Y } from './city';
-import { loadOverview } from './data';
-import { treePanel } from './explore';
+import { Calls311 } from './calls311';
+import { loadCalls, loadOverview } from './data';
+import { cards, treeLegend } from './explore';
 import { hud } from './hud';
+import { type LayerName, layerPanel, type Switches } from './layers';
 import { fit, Navigator, type View } from './navigate';
 import { finish, shared } from './shaders';
+import { Streetlights } from './streetlights';
 import { LAYER, type Reach, Tiles } from './tiles';
-import { clockText, DURATION, placeCamera, serviceTime } from './timeline';
+import { callsCaption, callsWave, clockText, DURATION, placeCamera, serviceTime } from './timeline';
 import { Transit } from './transit';
 import { Trees } from './trees';
 
@@ -34,6 +37,12 @@ interface App {
   readonly quality: { pixelRatio: number; detailed: number; trees: number; calls: number; triangles: number };
   /** Screen position of the nearest tree to a ground point that a click there would select. */
   findTree(clientX: number, clientY: number): { x: number; y: number; name: string } | null;
+  /** The same for a street light, and for the busiest 311 column in plain view with at least so many kinds of call. */
+  findLight(clientX: number, clientY: number): { x: number; y: number; id: string } | null;
+  findHex(kinds?: number): { x: number; y: number; total: number } | null;
+  readonly layers: Switches;
+  /** Lights in drawn tiles, poles drawn, and the state of the 311 columns. */
+  readonly twin: { lights: number; poles: number; calls: { window: string; category: number; total: number } | null };
   jump(v: View): void;
   ground(clientX: number, clientY: number): { x: number; z: number };
   screen(x: number, z: number): { x: number; y: number };
@@ -50,10 +59,10 @@ const headless = params.has('render');
 const stepped = params.has('step');
 const small = !stepped && (matchMedia('(pointer: coarse)').matches || Math.min(screen.width, screen.height) < 700);
 /** How far detail reaches, in metres. Phones hold fewer tiles. */
-const REACH: Record<'film' | 'desktop' | 'mobile', Reach & { trees: number }> = {
-  film: { full: 3000, lo: 7000, keepFull: 999, keepLo: 999, trees: 4500 },
-  desktop: { full: 2400, lo: 7000, keepFull: 30, keepLo: 90, trees: 1000 },
-  mobile: { full: 1100, lo: 3800, keepFull: 10, keepLo: 36, trees: 420 },
+const REACH: Record<'film' | 'desktop' | 'mobile', Reach & { trees: number; poles: number }> = {
+  film: { full: 3000, lo: 7000, keepFull: 999, keepLo: 999, trees: 4500, poles: 1500 },
+  desktop: { full: 2400, lo: 7000, keepFull: 30, keepLo: 90, trees: 1000, poles: 800 },
+  mobile: { full: 1100, lo: 3800, keepFull: 10, keepLo: 36, trees: 420, poles: 400 },
 };
 if (headless) document.body.classList.add('render');
 
@@ -75,11 +84,29 @@ async function start() {
   const roads = mainRoads(data.base);
   const trees = new Trees(data.treeMeta);
   const { dbh, archetypes, species } = data.treeMeta;
-  const tiles = new Tiles(data.manifest, trees, { waterY: WATER_Y, meta: { dbh, archetypes, species }, lamps: roads.lamps }, headless ? REACH.film : live, 6);
+  const lights = new Streetlights(data.lightMeta, data.streetlights, (headless ? REACH.film : live).poles);
+  const tiles = new Tiles(data.manifest, trees, lights, { waterY: WATER_Y, meta: { dbh, archetypes, species }, lights: { lamps: data.lightMeta.lamps, poles: data.lightMeta.poles }, lamps: Streetlights.exposure(data.lightMeta, data.streetlights) }, headless ? REACH.film : live, 6);
   const city = buildCity(data, roads, tiles);
   const transit = new Transit(data.meta, data.track);
   for (const o of transit.group.children) o.layers.set(LAYER.tall);
-  scene.add(city.group, transit.group, trees.group);
+  scene.add(city.group, transit.group, trees.group, lights.group);
+
+  const filmCalls = $('film-calls'), filmLegend = $('legend');
+  // Layers. The film always shows all of them and brings the 311 columns in by its own clock.
+  const chosen: Switches = { buildings: true, trees: true, transit: true, lights: true, calls: false };
+  let calls: Calls311 | null = null, coming: Promise<void> | null = null;
+  const needCalls = () => (coming ??= loadCalls().then((d) => { calls = new Calls311(d); scene.add(calls.group); }).catch((e: unknown) => { coming = null; throw e; }));
+  const applyLayers = () => {
+    const s: Switches = explore ? chosen : { buildings: true, trees: true, transit: true, lights: true, calls: true };
+    Object.assign(tiles.on, { buildings: s.buildings, trees: s.trees, lights: s.lights });
+    city.show(s.buildings, s.trees);
+    trees.group.visible = s.trees;
+    transit.group.visible = s.transit;
+    lights.group.visible = s.lights;
+    shared.uLamps.value = s.lights ? 1 : 0;
+    if (calls) { calls.group.visible = s.calls; if (!explore) { calls.choose(-1); filmCalls.style.opacity = '0'; } }
+  };
+
 
   const composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: small ? 2 : 4 }));
   const grade = new ShaderPass(finish);
@@ -136,7 +163,7 @@ async function start() {
     return { name, x, y, opacity };
   });
 
-  const draw = (t: number) => {
+  const draw = (t: number, dt = 0) => {
     const film = !explore, up = camera.position.y;
     // The near plane follows the height, which keeps depth precise from street level to the whole city.
     camera.near = film ? 5 : THREE.MathUtils.clamp((up - 130) * 0.4, 1, 3000);
@@ -148,6 +175,9 @@ async function start() {
     tiles.update(camera, headless);
     transit.update(serviceTime(t), camera);
     trees.update(camera);
+    lights.update(camera);
+    calls?.update(camera, dt, film ? callsWave(t) : undefined);
+    if (film) { const o = callsCaption(t); filmCalls.style.opacity = o.toFixed(3); filmLegend.style.transform = `translateX(${((1 - o) * 14.5).toFixed(2)}cqw)`; }
     grade.uniforms.uSeed.value = (Math.round(t * 30) * 7.13) % 100;
     composer.render();
     $('clock').textContent = clockText(t);
@@ -161,6 +191,9 @@ async function start() {
   const presented = () => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done())));
 
   if (headless) {
+    await needCalls();
+    calls!.set('90d', -1, true);
+    applyLayers();
     // Everything the film will see is loaded first, so each frame depends only on its own time.
     for (let k = 0; k <= 10; k++) {
       placeCamera(camera, (k / 10) * DURATION);
@@ -186,10 +219,24 @@ async function start() {
   const box = new THREE.Box2().setFromPoints(outline.map(([x, z]) => new THREE.Vector2(x, z))).expandByScalar(3000);
   const nav = new Navigator(camera, canvas, box);
   nav.home = () => {
-    const wide = width / height > 1;
-    return fit(outline, THREE.MathUtils.degToRad(wide ? 40 : 30), camera, wide ? [0.05, 0.05, 0.06, 0.06] : [0.05, 0.05, 78 / height + 0.02, 0.06]);
+    const wide = width / height > 1, low = layers.height() / height; // clear of the 311 bar
+    return fit(outline, THREE.MathUtils.degToRad(wide ? 40 : 30), camera, wide ? [0.05, 0.05, 0.06, 0.06 + low] : [0.05, 0.05, 78 / height + 0.02, 0.06 + low]);
   };
-  const panel = treePanel(trees, data.treeMeta, () => tiles.walls(), camera, canvas);
+  treeLegend(trees, data.treeMeta);
+  const layers = layerPanel(data.stats, chosen, (key: LayerName) => {
+    const a = nav.view, b = nav.home(), whole = Math.hypot(a.x - b.x, a.z - b.z) < 50 && Math.abs(a.distance / b.distance - 1) < 0.01;
+    // The whole city stays in view when the 311 bar takes or gives back its strip of the screen.
+    const refit = () => { if (whole) void nav.goTo(nav.home(), 0.8); };
+    chosen[key] = !chosen[key];
+    applyLayers();
+    layers.update();
+    panel.refresh();
+    refit();
+    if (key !== 'calls' || !chosen.calls || calls) return;
+    needCalls().then(() => { layers.setCalls(calls!); applyLayers(); refit(); }).catch((e: unknown) => { layers.failed(); console.error(e); });
+  }, (w, category) => { calls!.set(w, category); layers.update(); panel.refresh(); });
+  const panel = cards({ trees, lights, calls: () => calls, walls: () => tiles.walls(), camera, canvas, bottom: () => layers.height() });
+  layers.update();
 
   const pin = document.createElement('div');
   pin.className = 'mark place';
@@ -221,6 +268,11 @@ async function start() {
     nav.enabled = explore;
     panel.setActive(explore);
     mode.textContent = explore ? 'Film' : 'Explore';
+    applyLayers();
+    if (!explore) {
+      const had = calls;
+      needCalls().then(() => { if (!had) layers.setCalls(calls!); applyLayers(); }).catch((e: unknown) => console.error(e));
+    }
     resize();
     if (explore) nav.view = kept ?? nav.home();
   };
@@ -241,7 +293,7 @@ async function start() {
     // Twenty seconds of film are 15 minutes of service. Exploring runs at a quarter of that pace.
     if (playing) t = (t + dt * (explore ? 0.25 : 1)) % DURATION;
     if (explore) nav.update(dt); else placeCamera(camera, t);
-    draw(t);
+    draw(t, dt);
     if (explore) {
       panel.follow(width, height);
       buttons.update();
@@ -268,10 +320,36 @@ async function start() {
         const x = r.left + (v.x * 0.5 + 0.5) * r.width, y = r.top + (0.5 - v.y * 0.5) * r.height;
         if (Math.abs(v.x) > 0.6 || Math.abs(v.y) > 0.5 || document.elementFromPoint(x, y) !== canvas) continue;
         const hit = panel.at(x, y);
-        if (hit?.position.equals(tree.position)) return { x, y, name: hit.common };
+        if (hit?.kind === 'tree' && hit.it.position.equals(tree.position)) return { x, y, name: hit.it.common };
       }
       return null;
     },
+    findLight(cx, cy) {
+      const r = canvas.getBoundingClientRect(), at = nav.ground(cx, cy);
+      for (const l of lights.around(at.x, at.z, 250)) {
+        v.copy(l.position).setY(l.position.y * 0.8).project(camera);
+        const x = r.left + (v.x * 0.5 + 0.5) * r.width, y = r.top + (0.5 - v.y * 0.5) * r.height;
+        if (v.z > 1 || Math.abs(v.x) > 0.7 || Math.abs(v.y) > 0.6 || document.elementFromPoint(x, y) !== canvas) continue;
+        const hit = panel.at(x, y);
+        if (hit?.kind === 'light' && hit.it.asset === l.asset) return { x, y, id: l.id };
+      }
+      return null;
+    },
+    findHex(kinds = 1) {
+      if (!calls) return null;
+      const r = canvas.getBoundingClientRect();
+      for (const i of calls.ranked().slice(0, 400)) {
+        calls.anchor(i, camera.position.y, v);
+        v.setY(v.y * 0.85).project(camera);
+        const x = r.left + (v.x * 0.5 + 0.5) * r.width, y = r.top + (0.5 - v.y * 0.5) * r.height;
+        if (v.z > 1 || Math.abs(v.x) > 0.8 || Math.abs(v.y) > 0.8 || document.elementFromPoint(x, y) !== canvas) continue;
+        const hit = panel.at(x, y);
+        if (hit?.kind === 'hex' && hit.it.index === i && hit.it.rows.length >= kinds) return { x, y, total: hit.it.total };
+      }
+      return null;
+    },
+    get layers() { return { ...chosen }; },
+    get twin() { return { lights: lights.loaded, poles: lights.poles, calls: calls && { window: calls.window, category: calls.category, total: calls.total() } }; },
     jump(to) { nav.view = to; },
     ground(cx, cy) { const g = nav.ground(cx, cy); return { x: g.x, z: g.z }; },
     screen(x, z) { const r = canvas.getBoundingClientRect(); camera.updateMatrixWorld(); v.set(x, 0, z).project(camera); return { x: r.left + (v.x * 0.5 + 0.5) * r.width, y: r.top + (0.5 - v.y * 0.5) * r.height }; },

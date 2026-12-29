@@ -396,13 +396,14 @@
     "count": 163,
     "with_buildings": 161,
     "with_trees": 140,
-    "files": 464,
+    "with_lights": 156,
+    "files": 620,
     "bytes": {
       "min": 32,
-      "median": 56616,
-      "max": 179378
+      "median": 61096,
+      "max": 186290
     },
-    "total_bytes": 9432460
+    "total_bytes": 10108364
   },
   "lod0": {
     "files": {
@@ -438,16 +439,306 @@
         "bytes": 213564,
         "gzip": 121357
       },
+      "lights-overview.bin": {
+        "bytes": 253464,
+        "gzip": 210641
+      },
+      "streetlights.json": {
+        "bytes": 2357,
+        "gzip": 759
+      },
       "tiles/manifest.json": {
-        "bytes": 21243,
-        "gzip": 4289
+        "bytes": 25522,
+        "gzip": 5169
       }
     },
-    "bytes": 1923917,
-    "gzip_bytes": 921746
+    "bytes": 2184017,
+    "gzip_bytes": 1134026
   },
   "payload": {
-    "total_bytes": 11356377,
-    "note": "overview files plus every tile, without stats.json"
+    "total_bytes": 12656363,
+    "note": "overview files, every tile and the 311 file, without stats.json",
+    "layers": {
+      "base_map": {
+        "overview_bytes": 1199772,
+        "overview_gzip_bytes": 459655,
+        "tile_bytes": 0,
+        "total_bytes": 1199772
+      },
+      "buildings_and_local_streets": {
+        "overview_bytes": 423620,
+        "overview_gzip_bytes": 288546,
+        "tile_bytes": 8589484,
+        "total_bytes": 9013104
+      },
+      "trees": {
+        "overview_bytes": 90959,
+        "overview_gzip_bytes": 52981,
+        "tile_bytes": 842976,
+        "total_bytes": 933935
+      },
+      "transit": {
+        "overview_bytes": 213845,
+        "overview_gzip_bytes": 121444,
+        "tile_bytes": 0,
+        "total_bytes": 213845
+      },
+      "streetlights": {
+        "overview_bytes": 255821,
+        "overview_gzip_bytes": 211400,
+        "tile_bytes": 675904,
+        "total_bytes": 931725
+      },
+      "calls311": {
+        "on_demand_bytes": 363982,
+        "on_demand_gzip_bytes": 86533,
+        "total_bytes": 363982
+      }
+    }
+  },
+  "streetlights": {
+    "source": "City of Sacramento, Street Lights",
+    "layer": "https://services5.arcgis.com/54falWtcpty3V47Z/arcgis/rest/services/Street_Lights/FeatureServer/0",
+    "fetched": "2026-12-29T08:41:06.242Z",
+    "layer_edited": "2026-12-28T12:33:13.561Z",
+    "service_count": 42377,
+    "downloaded": 42377,
+    "unique_gisobjid": 42377,
+    "unique_asset_id": 42377,
+    "drawn": 42244,
+    "excluded": {
+      "no geometry": 0,
+      "repeated GISOBJID": 0,
+      "repeated ASSET_ID": 0,
+      "outside city limits": 133
+    },
+    "excluded_total": 133,
+    "by_lamp_type": {
+      "HPS": 17089,
+      "LED": 16904,
+      "MV": 6209,
+      "Not recorded": 1074,
+      "CFL": 422,
+      "IND": 198,
+      "MH": 125,
+      "FLTU": 117,
+      "GL": 97,
+      "HPSC": 8,
+      "MHM": 1
+    },
+    "by_pole_type": {
+      "ORN": 13734,
+      "PT": 13520,
+      "MA": 9891,
+      "SM": 3759,
+      "Not recorded": 543,
+      "MA2": 264,
+      "GL": 132,
+      "ORN2": 117,
+      "F48T12": 100,
+      "CAP": 46,
+      "CR": 45,
+      "ALHORN": 27,
+      "WHARF": 26,
+      "CAP2": 15,
+      "HORN": 15,
+      "WP": 6,
+      "SOFFIT": 4
+    },
+    "by_owner": {
+      "DOT": 41660,
+      "CALTRANS": 212,
+      "PARKS": 172,
+      "PRIVATE (HOA)": 172,
+      "STATE": 18,
+      "RT": 4,
+      "COUNTY": 2,
+      "ELK GROVE": 2,
+      "FACILITIES": 2
+    },
+    "by_fixture": {
+      "Not recorded": 36372,
+      "EOI-LED": 3025,
+      "AE-LED": 2400,
+      "COB": 286,
+      "AE-LED-PE": 60,
+      "AE": 52,
+      "UM": 30,
+      "CREE-LED": 15,
+      "OTHER": 2,
+      "LEOTEK-LED": 1,
+      "VEGA-LED": 1
+    },
+    "wattage_not_recorded": 834,
+    "no_street_within_40_m": 411,
+    "most_common_commission_date": {
+      "date": "2012-01-23",
+      "lights": 30830,
+      "pct": 72.98
+    }
+  },
+  "calls311": {
+    "source": "City of Sacramento, 311 requests (SalesForce311_View)",
+    "layer": "https://services5.arcgis.com/54falWtcpty3V47Z/arcgis/rest/services/SalesForce311_View/FeatureServer/0",
+    "fetched": "2026-12-29T08:41:12.180Z",
+    "layer_edited": "2026-12-29T08:21:19.865Z",
+    "date_field": "DateCreated (not DateClosed)",
+    "where": "DateCreated >= TIMESTAMP '2025-12-29 08:00:00' AND DateCreated < TIMESTAMP '2026-12-30 08:00:00'",
+    "time_zone": "America/Los_Angeles",
+    "first_day": {
+      "30d": "2026-11-30",
+      "90d": "2026-10-01",
+      "12m": "2025-12-29"
+    },
+    "last_day": "2026-12-29",
+    "newest_record": "2026-12-29T07:41:00.000Z",
+    "service_window_count": 615782,
+    "downloaded": 615782,
+    "unique_key": "ReferenceNumber",
+    "excluded": {
+      "no_geometry": 90518,
+      "duplicate_reference_number": 0,
+      "outside_city_limits": 27506
+    },
+    "excluded_total": 118024,
+    "aggregated_count": 497758,
+    "windows": {
+      "30d": {
+        "from_day": "2026-11-30",
+        "downloaded": 37911,
+        "aggregated": 29960,
+        "hexes": 3615,
+        "largest_hex": 374
+      },
+      "90d": {
+        "from_day": "2026-10-01",
+        "downloaded": 130003,
+        "aggregated": 104260,
+        "hexes": 4123,
+        "largest_hex": 1077
+      },
+      "12m": {
+        "from_day": "2025-12-29",
+        "downloaded": 615782,
+        "aggregated": 497758,
+        "hexes": 4407,
+        "largest_hex": 7538
+      }
+    },
+    "top_categories": [
+      "Solid Waste",
+      "Homeless Camp - Primary",
+      "Animal Control",
+      "Code Enforcement",
+      "Homeless Camp",
+      "Parking",
+      "Other",
+      "Streets",
+      "Water",
+      "Facilities"
+    ],
+    "by_category": {
+      "30d": {
+        "Solid Waste": 7388,
+        "Homeless Camp - Primary": 6627,
+        "Animal Control": 3161,
+        "Code Enforcement": 2469,
+        "Homeless Camp": 2027,
+        "Other": 1796,
+        "Parking": 1752,
+        "Streets": 1334,
+        "Water": 658,
+        "Facilities": 536,
+        "Utility Billing": 463,
+        "Building and Planning": 419,
+        "Shared Rideables": 269,
+        "Sewer": 267,
+        "Urban Forestry": 186,
+        "Parks": 184,
+        "Drains": 156,
+        "Park Rangers": 102,
+        "Escalation": 72,
+        "Review": 71,
+        "Business Resources": 22,
+        "Homeless Services": 1
+      },
+      "90d": {
+        "Solid Waste": 29366,
+        "Homeless Camp - Primary": 20360,
+        "Animal Control": 9981,
+        "Code Enforcement": 9063,
+        "Homeless Camp": 6712,
+        "Parking": 5931,
+        "Other": 5541,
+        "Streets": 4609,
+        "Water": 2164,
+        "Facilities": 1710,
+        "Drains": 1687,
+        "Utility Billing": 1463,
+        "Building and Planning": 1322,
+        "Sewer": 926,
+        "Shared Rideables": 925,
+        "Urban Forestry": 923,
+        "Parks": 755,
+        "Park Rangers": 463,
+        "Escalation": 230,
+        "Review": 71,
+        "Business Resources": 57,
+        "Homeless Services": 1
+      },
+      "12m": {
+        "Solid Waste": 151460,
+        "Homeless Camp - Primary": 95064,
+        "Animal Control": 46646,
+        "Code Enforcement": 46190,
+        "Homeless Camp": 32733,
+        "Parking": 25315,
+        "Other": 24813,
+        "Streets": 19142,
+        "Water": 10985,
+        "Facilities": 7636,
+        "Building and Planning": 6759,
+        "Urban Forestry": 5766,
+        "Utility Billing": 5207,
+        "Parks": 4642,
+        "Shared Rideables": 3891,
+        "Sewer": 3870,
+        "Drains": 3547,
+        "Park Rangers": 2466,
+        "Escalation": 1102,
+        "Review": 294,
+        "Business Resources": 205,
+        "Homeless Services": 25
+      }
+    },
+    "no_geometry_by_category": {
+      "Other": 44145,
+      "Review": 17135,
+      "Animal Control": 12223,
+      "Building and Planning": 4317,
+      "Homeless Camp - Primary": 3344,
+      "Homeless Camp": 3188,
+      "Parking": 2665,
+      "Code Enforcement": 1628,
+      "Parks": 604,
+      "Escalation": 362,
+      "Streets": 355,
+      "Web Form": 130,
+      "Urban Forestry": 102,
+      "Facilities": 98,
+      "Community Tag": 98,
+      "Shared Rideables": 54,
+      "(blank)": 37,
+      "Solid Waste": 26,
+      "Park Rangers": 5,
+      "Homeless Services": 1,
+      "Business Resources": 1
+    },
+    "hexes": 4407,
+    "hex_spacing_m": 250,
+    "hexes_mostly_one_point": 50,
+    "largest_single_point": 7392,
+    "file_bytes": 363982,
+    "file_gzip_bytes": 86533
   }
 }

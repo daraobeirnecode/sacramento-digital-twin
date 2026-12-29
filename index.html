@@ -31,16 +31,43 @@
       <button id="zoom-out" type="button" aria-label="Zoom out" title="Zoom out (-)"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" stroke="currentColor" stroke-width="2"><path d="M5 12h14" /></svg></button>
     </div>
     <footer id="foot">
-      <p id="legend"><span class="rail">Light rail</span><span class="bus">Bus</span></p>
-      <p>Data: OpenStreetMap contributors, Overture Maps, SacRT GTFS<span class="sep">, </span><br />City of Sacramento (City Maintained Trees, data.cityofsacramento.org)</p>
+      <p id="legend"><span class="rail">Light rail</span><span class="bus">Bus</span><span class="lamp">Streetlights</span><span id="film-calls" class="calls">311 calls, 90 days</span></p>
+      <p>Data: OpenStreetMap contributors, Overture Maps, SacRT GTFS<span class="sep">, </span><br />City of Sacramento (trees, streetlights, 311 calls)</p>
     </footer>
-    <details id="trees">
-      <summary id="tree-total">City trees</summary>
-      <div id="tree-list"></div>
-      <p>Point at, click or tap a tree for its species. Source: City of Sacramento, City Maintained Trees, data.cityofsacramento.org</p>
-    </details>
+    <div id="layers">
+      <div id="layer-buttons">
+        <button id="layers-button" type="button" aria-expanded="false" aria-controls="layers-panel">
+          <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M12 4 21 9l-9 5-9-5zM3.5 13.5 12 18.2l8.5-4.7" /></svg>
+          Layers <small id="layers-count"></small>
+        </button>
+        <button id="calls-button" type="button" aria-pressed="false" aria-label="311 hotspots">
+          <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="currentColor"><path d="M4 20v-7l3-1.7 3 1.7v7zM11 20V6l3-1.7L17 6v14zM18 20v-5l2-1.2 2 1.2v5z" /></svg>
+          311
+        </button>
+      </div>
+      <div id="layers-panel" role="region" aria-label="Layers" hidden>
+        <div id="layer-list"></div>
+        <details id="trees">
+          <summary id="tree-total">Tree shapes</summary>
+          <div id="tree-list"></div>
+          <p>Click or tap a tree, a streetlight or a 311 column for its details.</p>
+        </details>
+        <details id="sources">
+          <summary id="sources-button">Data and sources</summary>
+          <div id="source-list"></div>
+        </details>
+      </div>
+    </div>
+    <section id="calls-bar" aria-label="311 filter" hidden>
+      <div id="calls-head">
+        <div id="calls-window" role="group" aria-label="Time window"></div>
+        <p id="calls-note" role="status"></p>
+        <button id="calls-close" type="button" aria-label="Hide 311 hotspots" title="Hide 311 hotspots"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" stroke="currentColor" stroke-width="2"><path d="M6 6l12 12M18 6 6 18" /></svg></button>
+      </div>
+      <div id="calls-pills" role="group" aria-label="Category"></div>
+    </section>
     <div id="tree-ring" aria-hidden="true" hidden></div>
-    <div id="tree-info" role="status" hidden></div>
+    <div id="card" role="status" hidden></div>
   </main>
   <nav id="controls" aria-label="Time and mode">
     <button id="play" type="button">Pause</button>

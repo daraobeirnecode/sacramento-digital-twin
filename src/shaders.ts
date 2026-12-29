@@ -6,8 +6,9 @@ export const shared = {
   uPixels: { value: 1 }, // viewport height / (2 tan(fov/2))
   uEye: { value: new THREE.Vector3() }, // main camera, also while the river mirror is drawn
   uNear: { value: 900 }, // detailed trees inside this distance, simple crowns outside
-  uMask: { value: null as THREE.Texture | null }, // per tile: r = buildings streamed, g = trees streamed
+  uMask: { value: null as THREE.Texture | null }, // per tile: r = buildings streamed, g = trees, b = street lights
   uGrid: { value: new THREE.Vector4() }, // first column, first row, tile size
+  uLamps: { value: 1 }, // 1 while the streetlight layer is on
   uOverview: { value: 0 }, // 0 near the ground, 1 at citywide height
 };
 type Shader = { vertexShader: string; fragmentShader: string };
@@ -113,17 +114,16 @@ export const road = {
     varying vec3 vRoad;
     varying vec3 vWorld;
     void main() {
+      float dist = distance(vWorld, cameraPosition);
       float rank = vRoad.z;
       float glow = rank < 0.5 ? 1.15 : rank < 1.5 ? 1.0 : rank < 2.5 ? 0.62 : 0.34;
       vec3 asphalt = vec3(0.012, 0.018, 0.038);
       vec3 lamp = vec3(0.60, 0.27, 0.085) * glow;
       if (rank > 3.5) { asphalt = vec3(0.02, 0.05, 0.07); lamp = vec3(0.05, 0.16, 0.18); }
-      // Pools of street light, averaged out once they are smaller than a pixel.
-      float along = vRoad.y / 42.0;
-      float pool = 0.5 + 0.5 * cos(along * 6.2831853);
-      pool = mix(pool * pool, 0.375, smoothstep(0.15, 0.6, fwidth(along)));
+      // From far away a road is a map line. Close up it is dark, and only real street lights brighten it.
+      float line = mix(0.12, 0.36, smoothstep(500.0, 5000.0, dist));
       float across = 1.0 - smoothstep(0.35, 1.0, abs(vRoad.x));
-      gl_FragColor = vec4(applyFog(asphalt + lamp * across * (0.13 + 0.62 * pool), vWorld), 1.0);
+      gl_FragColor = vec4(applyFog(asphalt + lamp * across * line, vWorld), 1.0);
     }`,
 };
 
@@ -241,6 +241,7 @@ export const dots = {
   fragmentShader: /* glsl */ `
     ${ATMOSPHERE}
     uniform float uTrees;
+    uniform float uLamps;
     varying vec2 vDot;
     varying vec3 vWorld;
     void main() {
@@ -252,7 +253,7 @@ export const dots = {
         gl_FragColor = vec4(applyFog(c, vWorld), soft * (1.0 - exp(-vDot.x / 5.0)) * 0.70 * gain * exp(-pow(distance(vWorld, cameraPosition) / uHaze, 1.55)));
       } else {
         vec3 c = mix(vec3(0.400, 0.205, 0.085), vec3(0.260, 0.190, 0.150), hash(floor(vWorld.xz / 75.0)));
-        gl_FragColor = vec4(c * 0.62 * gain * soft * (1.0 - exp(-vDot.x / 9.0)) * exp(-pow(distance(vWorld, cameraPosition) / uHaze, 1.55)), 1.0);
+        gl_FragColor = vec4(c * mix(0.62, 0.30, uLamps) * gain * soft * (1.0 - exp(-vDot.x / 9.0)) * exp(-pow(distance(vWorld, cameraPosition) / uHaze, 1.55)), 1.0);
       }
     }`,
 };
@@ -283,13 +284,14 @@ export const limits = {
 
 /** How leaves and bark take the light. Shared by the detailed trees and the simple crowns, so the switch between them does not show. */
 const TREE_LIGHT = /* glsl */ `
+  uniform float uLamps;
   vec3 treeLight(vec3 base, vec3 n, vec3 v, float lamp, float up, float rise, float leafy) {
     float west = max(dot(n, normalize(vec3(-0.87, 0.25, 0.5))), 0.0);
     vec3 light = vec3(0.52, 0.59, 0.84) * (0.62 + 0.80 * (0.5 + 0.5 * n.y)) + vec3(1.05, 0.52, 0.38) * west * 0.62;
     vec3 c = base * light * 1.22;
-    // Street lamps stand 8 m up: warm on the trunk and the lower crown, gone by the top of a tall tree.
-    float pool = lamp * exp(-abs(up - 6.0) / 5.5);
-    c += (base + 0.014) * vec3(1.0, 0.56, 0.24) * (1.7 * pool + 0.34 * exp(-max(up, 0.0) / 7.0));
+    // The nearest street light: strongest on the trunk and the lower crown. A negative exposure means a white lamp.
+    float pool = uLamps * abs(lamp) * exp(-abs(up - 6.0) / 5.5);
+    c += (base + 0.014) * (mix(vec3(0.74, 0.80, 0.92), vec3(1.0, 0.56, 0.24), step(0.0, lamp)) * 1.7 * pool + vec3(1.0, 0.56, 0.24) * 0.30 * exp(-max(up, 0.0) / 7.0));
     // Soft uplight from below and a cool rim from the sky.
     c += (base + 0.010) * vec3(1.0, 0.62, 0.30) * 0.42 * exp(-max(rise, 0.0) * 2.4) * (0.6 + 0.4 * max(-n.y, 0.0));
     c += (0.35 * base + 0.012) * vec3(0.55, 0.72, 1.10) * pow(max(1.0 - abs(dot(n, v)), 0.0), 2.5) * leafy;
@@ -489,27 +491,170 @@ export const water = {
     }`,
 };
 
-export const points = {
+/** Lamp colours in linear light: sodium amber, LED white, mercury blue-white, and a soft neutral for the rest. */
+const LAMP_COLOUR = /* glsl */ `
+  uniform vec3 uLampColour[4];
+`;
+/** The lit lamps. The overview draws every light in the city this way until the light's own tile has arrived. */
+export const lamps = {
   vertexShader: /* glsl */ `
+    ${LAMP_COLOUR}
+    attribute vec2 aHead; // lamp group, gain
     uniform float uPixels;
     uniform float uHaze;
-    varying float vGain;
-    varying vec3 vWorld;
+    #ifdef OVERVIEW
+    uniform sampler2D uMask;
+    uniform vec4 uGrid;
+    #endif
+    varying vec3 vColour;
+    varying float vNear;
     void main() {
-      vWorld = position;
       vec4 e = viewMatrix * vec4(position, 1.0);
       gl_Position = projectionMatrix * e;
-      float s = 2.0 * uPixels / -e.z;
-      gl_PointSize = clamp(s, 1.6, 9.0);
-      vGain = min(1.0, s * s / 2.56) * exp(e.z / (0.79 * uHaze));
+      gl_Position.z -= 0.00004 * gl_Position.w;
+      float dist = -e.z, metres = dist / uPixels; // metres in a pixel
+      float s = 3.4 / metres;
+      gl_PointSize = clamp(s, 2.6, 110.0);
+      // Too small to see at true size: held at a few pixels, and dimmed as the lamps crowd together on screen.
+      float gain = mix(clamp(9.0 / metres, 0.40, 0.70), 1.0, smoothstep(1.5, 6.0, s));
+      vNear = smoothstep(4.0, 30.0, s);
+      vColour = uLampColour[int(aHead.x + 0.5)] * aHead.y * gain * exp(-pow(dist / uHaze, 1.55));
+      #ifdef OVERVIEW
+      vec2 tile = floor(vec2(position.x, -position.z) / uGrid.z) - uGrid.xy;
+      if (texelFetch(uMask, ivec2(tile), 0).b > 0.5) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+      #endif
     }`,
   fragmentShader: /* glsl */ `
-    varying float vGain;
-    varying vec3 vWorld;
+    varying vec3 vColour;
+    varying float vNear;
     void main() {
-      float d = length(gl_PointCoord - 0.5) * 2.0;
-      gl_FragColor = vec4(vec3(1.0, 0.58, 0.24) * 1.5 * vGain * pow(max(1.0 - d, 0.0), 1.3), 1.0);
+      float d = min(length(gl_PointCoord - 0.5) * 2.0, 1.0), soft = 1.0 - d;
+      // From afar a crisp dot, close up a small bright core in a faint halo.
+      float g = mix(1.10 * pow(soft, 0.9), 0.30 * soft * soft * soft + 1.3 * smoothstep(0.20, 0.06, d), vNear);
+      gl_FragColor = vec4(vColour * g, 1.0);
     }`,
+};
+
+/** Light on the ground under each lamp. Blended as a screen, so many pools together never burn out. */
+export const pools = {
+  vertexShader: /* glsl */ `
+    ${LAMP_COLOUR}
+    attribute vec3 aAt;
+    attribute vec2 aHead;
+    varying vec2 vAt;
+    varying vec3 vColour;
+    void main() {
+      vec3 eye = cameraPosition - aAt;
+      float dist = length(eye);
+      float r = (7.0 + 1.75 * aAt.y) * (0.75 + 0.25 * aHead.y);
+      vAt = position.xz;
+      vColour = uLampColour[int(aHead.x + 0.5)] * aHead.y * 0.25 * (1.0 - smoothstep(2600.0, 5200.0, dist));
+      vec3 w = vec3(aAt.x + position.x * r, 0.32, aAt.z + position.z * r);
+      gl_Position = dist > 5200.0 ? vec4(2.0, 2.0, 2.0, 1.0) : projectionMatrix * viewMatrix * vec4(w, 1.0);
+    }`,
+  fragmentShader: /* glsl */ `
+    uniform float uHaze;
+    varying vec2 vAt;
+    varying vec3 vColour;
+    void main() {
+      float d = 1.0 - min(dot(vAt, vAt), 1.0);
+      if (d <= 0.0) discard;
+      gl_FragColor = vec4(vColour * (0.40 * d * d * d + 0.60 * pow(d, 9.0)), 1.0);
+    }`,
+};
+
+/** Poles near the camera. aPart: 0 metal, 1 lamp glass. aRise: share of the pole height added to the vertex. */
+export const pole = {
+  vertexShader: /* glsl */ `
+    ${LAMP_COLOUR}
+    attribute vec2 aPart;
+    attribute vec4 aPole; // x, z, height, turn
+    attribute vec4 aLamp; // group, gain, shape, random
+    uniform float uPixels;
+    uniform float uPoles;
+    varying vec3 vWorld;
+    varying vec3 vN;
+    varying vec3 vColour;
+    varying vec2 vPart; // glass, metres below the lamp
+    void main() {
+      float c = cos(aPole.w), s = sin(aPole.w);
+      vec3 p = position;
+      float dist = distance(vec3(aPole.x, aPole.z, aPole.y), cameraPosition);
+      p.xz *= mix(1.0, max(1.0, 5.0 * dist / uPixels), step(length(p.xz), 0.2)); // the shaft never thinner than a pixel
+      vWorld = vec3(aPole.x + p.x * c + p.z * s, p.y + aPart.y * aPole.z, aPole.y - p.x * s + p.z * c);
+      vN = vec3(normal.x * c + normal.z * s, normal.y, -normal.x * s + normal.z * c);
+      vColour = uLampColour[int(aLamp.x + 0.5)] * aLamp.y;
+      vPart = vec2(aPart.x, aPole.z - vWorld.y);
+      gl_Position = dist > uPoles ? vec4(2.0, 2.0, 2.0, 1.0) : projectionMatrix * viewMatrix * vec4(vWorld, 1.0);
+    }`,
+  fragmentShader: /* glsl */ `
+    ${ATMOSPHERE}
+    uniform float uLamps;
+    varying vec3 vWorld;
+    varying vec3 vN;
+    varying vec3 vColour;
+    varying vec2 vPart;
+    void main() {
+      vec3 n = normalize(vN), v = normalize(cameraPosition - vWorld);
+      vec3 metal = vec3(0.030, 0.036, 0.052) * (0.7 + 0.8 * max(n.y, 0.0)) + vec3(0.05, 0.06, 0.10) * pow(1.0 - abs(dot(n, v)), 2.0);
+      metal += vColour * (0.16 * exp(-abs(vPart.y) / 1.1) + 0.035 * exp(-max(vWorld.y, 0.0) / 2.5));
+      vec3 glass = vColour * (0.85 + 0.55 * abs(dot(n, v)));
+      gl_FragColor = vec4(applyFog(mix(metal, glass, step(0.5, vPart.x)), vWorld), 1.0);
+    }`,
+};
+
+/** Columns of 311 calls. Height is worked out on the page; uTop turns it into metres for the present camera height. */
+export const columns = {
+  vertexShader: /* glsl */ `
+    attribute vec4 aCell; // x, z, height 0..1, chosen
+    attribute vec3 aTint;
+    attribute vec3 aFace; // across the side -1..1, up 0..1, cap
+    uniform float uTop;
+    uniform vec4 uWave; // centre x, z, front and tail radius
+    varying vec3 vFace;
+    varying vec3 vTint;
+    varying vec3 vWorld;
+    varying vec3 vHigh; // metres of column, chosen, share of the tallest
+    void main() {
+      float d = distance(aCell.xy, uWave.xy);
+      float wave = smoothstep(0.0, 700.0, uWave.z - d) * smoothstep(0.0, 700.0, d - uWave.w);
+      float h = aCell.z * uTop * wave;
+      vHigh = vec3(h, aCell.w, aCell.z);
+      vFace = aFace; vTint = aTint;
+      vWorld = vec3(aCell.x + position.x, 0.6 + position.y * h, aCell.y + position.z);
+      gl_Position = h < 0.05 ? vec4(2.0, 2.0, 2.0, 1.0) : projectionMatrix * viewMatrix * vec4(vWorld, 1.0);
+    }`,
+  fragmentShader: /* glsl */ `
+    ${ATMOSPHERE}
+    uniform float uPicked; // 1 while a column is chosen: the others step back a little
+    varying vec3 vFace;
+    varying vec3 vTint;
+    varying vec3 vWorld;
+    varying vec3 vHigh;
+    void main() {
+      // MSAA can extrapolate varyings past the edge of a thin face, and exp() would blow that up.
+      vec3 face = clamp(vFace, vec3(-1.0, 0.0, 0.0), vec3(1.0));
+      float dist = distance(vWorld, cameraPosition), up = face.y * vHigh.x;
+      float edge = smoothstep(1.0 - clamp(fwidth(vFace.x) * 1.6, 0.03, 0.5), 1.0, abs(face.x));
+      float rim = exp(-(vHigh.x - up) / max(6.0, vHigh.x * 0.10)), foot = exp(-up / max(5.0, vHigh.x * 0.12));
+      float body = 0.30 + 0.30 * face.y + 0.45 * rim + 0.30 * foot + 0.22 * edge;
+      // Close up the walls turn to glass so that the buildings inside stay visible.
+      float open = smoothstep(700.0, 9000.0, dist), solid = mix(0.05, 0.66, open);
+      float alpha = clamp(solid * (0.65 + 0.35 * face.y) + mix(0.16, 0.30, open) * rim + 0.18 * foot + 0.16 * edge, 0.0, 0.95);
+      if (vFace.z > 0.5) { body = 0.95; alpha = mix(0.09, 0.86, open); }
+      vec3 c = vTint * body * 0.92;
+      c = mix(c * mix(1.0, 0.62, uPicked), c * 1.15 + 0.10 + 0.5 * edge, vHigh.y);
+      // Quiet cells stay faint, so the busy ones lead and the city shows through.
+      alpha *= mix(0.30, 1.0, smoothstep(0.04, 0.34, vHigh.z));
+      gl_FragColor = vec4(applyFog(c, vWorld), mix(alpha, max(alpha, 0.55), vHigh.y));
+    }`,
+};
+
+/** A flat ring on the ground around the chosen street light. */
+export const mark = {
+  vertexShader: WORLD_VERT,
+  fragmentShader: /* glsl */ `
+    void main() { gl_FragColor = vec4(1.0, 0.70, 0.33, 1.0); }`,
 };
 
 export const glow = {

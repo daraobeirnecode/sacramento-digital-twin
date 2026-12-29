@@ -5,6 +5,9 @@ export type P = { x: number; y: number };
 export type Arrays = Record<string, { array: Float32Array | Uint16Array | Int8Array; size: number; normalized?: boolean }>;
 export interface MeshData { attributes: Arrays; index: Uint32Array | null }
 
+/** How far a lamp on a mast arm reaches out from its pole towards the street, in metres. */
+export const ARM = 2.3;
+
 class Buf<T extends Float32Array | Uint16Array | Int8Array | Uint32Array> {
   length = 0;
   constructor(private make: (n: number) => T, private data: T = make(4096)) {}
@@ -40,9 +43,8 @@ export class Ribbons {
   private offset = f32();
   private road = f32();
   private index = new Buf((n) => new Uint32Array(n));
-  readonly lamps = f32();
   private count = 0;
-  add(pts: P[], width: number, rank: number, up: number, lit = true) {
+  add(pts: P[], width: number, rank: number, up: number) {
     let along = 0;
     for (let i = 0; i < pts.length; i++) {
       const p = pts[i], a = pts[Math.max(0, i - 1)], b = pts[Math.min(pts.length - 1, i + 1)];
@@ -59,16 +61,6 @@ export class Ribbons {
       this.road.push(-1, along, rank, 1, along, rank);
       if (i) { const s = this.count - 2; this.index.push(s, s + 1, s + 3, s, s + 3, s + 2); }
       this.count += 2;
-    }
-    if (!lit) return;
-    let carry = 21;
-    for (let i = 1; i < pts.length; i++) {
-      const dx = pts[i].x - pts[i - 1].x, dy = pts[i].y - pts[i - 1].y, len = Math.hypot(dx, dy);
-      for (; carry < len; carry += 42) {
-        const side = (Math.round(carry) % 2 ? 1 : -1) * (width / 2 + 0.5);
-        this.lamps.push(pts[i - 1].x + (dx * carry - dy * side) / len, 8, -(pts[i - 1].y + (dy * carry + dx * side) / len));
-      }
-      carry -= len;
     }
   }
   build(): MeshData {

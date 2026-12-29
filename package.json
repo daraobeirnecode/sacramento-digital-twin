@@ -6,11 +6,12 @@
   "scripts": {
     "data": "node scripts/run-data.mjs",
     "dev": "vite",
-    "build": "node pipeline/trees.mjs --if-missing && tsc --noEmit && vite build",
+    "build": "node pipeline/trees.mjs --if-missing && node pipeline/streetlights.mjs --if-missing && node pipeline/calls311.mjs --if-missing && tsc --noEmit && vite build",
     "preview": "vite preview",
     "check": "node scripts/check.mjs",
     "render": "node scripts/render.mjs",
-    "record": "node scripts/record-nav.mjs"
+    "record": "node scripts/record-nav.mjs",
+    "record:twin": "node scripts/record-twin.mjs"
   },
   "dependencies": {
     "@fontsource/barlow": "^6.0.1",
